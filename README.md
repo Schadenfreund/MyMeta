@@ -6,7 +6,8 @@
 ![Platform](https://img.shields.io/badge/platform-Windows-lightgrey)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-![MyMeta - Search](https://github.com/user-attachments/assets/78b690f4-1e55-4cbb-b36e-ebafeaa03990)
+<img width="542" height="485" alt="download" src="https://github.com/user-attachments/assets/f36e8e76-4627-4cda-a599-2ac465e13606" />
+
 
 ```
 show.s01e01.mkv          →  Breaking Bad - S01E01 - Pilot.mkv
