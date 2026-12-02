@@ -6,19 +6,21 @@ Technical documentation for developers and contributors.
 
 ## Overview
 
-MyMeta is a Flutter Windows desktop application for fetching, editing, and embedding metadata into video files. It follows a clean layered architecture with clear separation of concerns.
+MyMeta is a portable Flutter Windows desktop application for fetching, editing, and embedding metadata into video files and renaming them. Its first rule: **never lose or damage a user's media file.**
 
 ```
-┌─────────────────────────────────────────┐
-│           Presentation Layer            │
-│  (Pages, Widgets, Modals)               │
-├─────────────────────────────────────────┤
-│          Business Logic Layer           │
-│    (Services, State Management)         │
-├─────────────────────────────────────────┤
-│            Data Layer                   │
-│  (Backend, API Services, SQLite, Utils) │
-└─────────────────────────────────────────┘
+┌──────────────────────────────────────────────┐
+│ Presentation    pages/, widgets/             │
+├──────────────────────────────────────────────┤
+│ App state       services/ (ChangeNotifiers,  │
+│                 metadata API clients)        │
+├──────────────────────────────────────────────┤
+│ Core            core/ — file safety, rename, │
+│ (no UI)         embed, tools, logging        │
+├──────────────────────────────────────────────┤
+│ External tools  FFmpeg/ffprobe, mkvpropedit/ │
+│                 mkvmerge, AtomicParsley      │
+└──────────────────────────────────────────────┘
 ```
 
 ---
@@ -27,284 +29,182 @@ MyMeta is a Flutter Windows desktop application for fetching, editing, and embed
 
 ```
 lib/
-├── main.dart                          # Entry point — window setup, providers, theme
+├── main.dart                     # Entry: writability check, logging, providers, theme
+├── core/                         # Pure logic, no widgets — unit + integration tested
+│   ├── app_paths.dart            # Every UserData path (portable, next to MyMeta.exe)
+│   ├── app_log.dart              # Rotating log file UserData/logs/mymeta.log
+│   ├── tool_runner.dart          # Runs external tools with timeout, captured output
+│   ├── media_probe.dart          # ffprobe → stream layout; detects stream loss
+│   ├── safe_file.dart            # Atomic replace, backups, sibling temp files
+│   ├── rename/
+│   │   ├── rename_planner.dart   # Collision-free target names (" (2)"), never overwrite
+│   │   ├── rename_executor.dart  # Two-phase rename with per-file rollback
+│   │   └── rename_journal.dart   # Persistent undo of the last batch
+│   └── embed/
+│       ├── embed_models.dart     # ToolSet, EmbedJob, EmbedMetadata, EmbedResult
+│       ├── metadata_embedder.dart# Entry point: primary tool → FFmpeg fallback
+│       ├── mkv_writer.dart       # mkvpropedit (in place, one call)
+│       ├── mp4_writer.dart       # AtomicParsley (temp → verify → swap), iTunMOVI
+│       ├── ffmpeg_writer.dart    # Fallback for MKV + MP4 (temp → verify → swap)
+│       └── output_check.dart     # Verifies an output before it replaces the original
 ├── backend/
-│   ├── core_backend.dart              # Metadata embedding, file ops, title formatting
-│   ├── match_result.dart              # MatchResult model (metadata from API)
-│   ├── media_record.dart              # MediaRecord model (per-file state)
-│   └── filename_parser.dart           # Extracts series/episode info from filenames
-├── constants/
-│   └── app_constants.dart             # MetadataSource & ContentType enums, app-wide constants
-├── pages/
-│   ├── home_page.dart                 # Root layout — sidebar nav, tab management
-│   ├── renamer_page.dart              # File list, match/rename workflow UI
-│   ├── formats_page.dart              # Naming template config + live preview
-│   └── settings_page.dart            # API keys, tools, theme, updates
+│   ├── core_backend.dart         # Metadata search/matching, reading existing metadata
+│   ├── match_result.dart         # MatchResult model (metadata from API)
+│   ├── media_record.dart         # MediaRecord (per-file state) + ApplyOutcome
+│   └── filename_parser.dart      # Extracts title/season/episode from filenames
+├── constants/app_constants.dart  # Enums, tool folder names, file extensions
+├── pages/                        # home, renamer, formats, settings
 ├── services/
-│   ├── file_state_service.dart        # ChangeNotifier — file list, match/rename ops, undo
-│   ├── settings_service.dart          # ChangeNotifier — persists settings to SQLite
-│   ├── tmdb_service.dart              # TMDB API — movies & TV metadata
-│   ├── omdb_service.dart              # OMDb API — IMDb-based metadata
-│   ├── anidb_service.dart             # AniDB + Jikan API — anime metadata
-│   ├── poster_cache_service.dart      # Downloads and caches cover art locally
-│   ├── tool_downloader_service.dart   # Downloads FFmpeg, MKVToolNix, AtomicParsley
-│   └── update_service.dart           # GitHub release check, download, and apply updates
-├── theme/
-│   └── app_theme.dart                 # MaterialTheme definitions, accent color helpers
-├── utils/
-│   ├── http_client.dart               # Shared HTTP client (15s timeout, retry)
-│   ├── cover_extractor.dart           # Extracts embedded cover art from video files
-│   ├── image_utils.dart               # Image resize via FFmpeg, format helpers
-│   ├── safe_parser.dart               # Null-safe parse helpers (year, int, double, list)
-│   ├── snackbar_helper.dart           # Centralized snackbar/toast notifications
-│   └── windows_thumbnail.dart         # Windows shell thumbnail extraction
-└── widgets/
-    ├── app_card.dart                  # AppCard, AppCardHeader, AppSettingRow, AppLabeledInput
-    ├── custom_titlebar.dart           # Custom window titlebar with min/max/close
-    ├── inline_metadata_editor.dart    # Expandable per-file metadata editor
-    ├── edit_metadata_dialog.dart      # Dialog-based metadata editor
-    ├── cover_picker_modal.dart        # Cover art browse/search/select modal
-    ├── collapsible_card.dart          # Accordion card container
-    ├── accent_color_picker.dart       # 8-color accent picker widget
-    ├── about_card.dart                # Version + credits card
-    ├── tool_paths_card.dart           # FFmpeg/MKVToolNix/AtomicParsley path config
-    └── update_check_card.dart         # Update availability banner + download UI
+│   ├── file_state_service.dart   # File list; match / apply / undo workflows
+│   ├── settings_service.dart     # settings.json (atomic, serialised writes)
+│   ├── tool_resolver.dart        # Locates tools: UserData → custom → bundled → PATH
+│   ├── tmdb/omdb/anidb_service.dart
+│   ├── poster_cache_service.dart
+│   ├── tool_downloader_service.dart
+│   └── update_service.dart / update_installer.dart
+├── theme/, widgets/
+├── utils/                        # log_access (open log), snackbar_helper, http_client, …
+test/
+├── rename_test.dart              # Planner, collisions, swaps, rollback, journal
+├── file_state_service_test.dart  # Apply pipeline (rename only), undo after restart
+├── core_units_test.dart          # Probe parsing, loss detection, tag building, safe replace
+└── integration/                  # Real FFmpeg / MKVToolNix / AtomicParsley
+scripts/
+├── fetch-test-tools.ps1          # Downloads the tools for tests
+└── run-integration-tests.ps1     # Fetch → test → always clean up
 ```
 
 ---
 
-## Data Flow
+## Portable Data (UserData)
 
-### File Rename Workflow
+Everything MyMeta writes lives in `UserData/` **next to `MyMeta.exe`** (see `AppPaths`). The whole folder can be moved or copied. On startup `AppPaths.checkWritable()` verifies the folder can be written; if not (e.g. MyMeta inside `C:\Program Files`), a clear message is shown instead of a half-working app.
 
-```
-User Action → FileStateService → CoreBackend → External Tool → File System
-     ↓               ↓                ↓               ↓              ↓
-  UI Event  →  Update State  →  Build Command  →  Execute  →  Update File
-                    ↓                                                ↓
-             Notify Listeners ←─────────────────────────────  Success/Error
-                    ↓
-              Rebuild UI
-```
-
-### Metadata Matching Flow
-
-```
-1. User adds files
-   └→ FileStateService.addFiles()
-       └→ FilenameParser extracts title, year, season, episode
-
-2. User clicks Match
-   └→ FileStateService.matchFiles()
-       ├→ Query TMDB / OMDb / AniDB (via service layer)
-       ├→ PosterCacheService downloads & caches cover art
-       └→ Store MatchResult on MediaRecord
-
-3. User clicks Apply / Rename
-   └→ FileStateService.renameFiles()
-       ├→ CoreBackend.generateFilename() — applies naming template
-       ├→ CoreBackend.embedMetadata()
-       │   ├→ AtomicParsley (MP4, if available)
-       │   ├→ mkvpropedit (MKV, if available)
-       │   └→ FFmpeg fallback
-       └→ Rename file on disk, push to undo stack
-```
+| Path | Contents |
+|------|----------|
+| `settings.json` | All settings. Written to `settings.json.tmp` then renamed, saves are serialised. An unreadable file is kept as `settings.json.corrupt-*`. |
+| `rename_journal.json` | Last rename batch, for Undo across restarts |
+| `tools/ffmpeg`, `tools/mkvtoolnix`, `tools/atomicparsley` | Downloaded tools (names from `ToolConfig`) |
+| `logs/mymeta.log` | Log, rotated at 2 MB (3 kept). All `debugPrint` output goes here. |
+| `Backups/<date>/` | Copies made by "Keep Backup Before Modifying" |
+| `Cache/`, `CachedPosters/` | Temporary covers, tag XML, resized posters |
+| `Updates/` | Update downloads and the installer log |
 
 ---
 
-## Core Components
+## The Apply Pipeline
 
-### FileStateService
+`FileStateService.renameFiles()` (batch) and `renameSingleFile()` share one pipeline, `_apply()`:
 
-Central ChangeNotifier managing the file list and all batch operations.
-
-**State:**
-```dart
-List<MediaRecord> _files
-bool _isLoading
-bool _metadataOnlyMode
-List<UndoData> _undoStack
+```
+1. Eligibility     skip files with no match / no usable name → outcome "skipped"
+2. Rename          RenamePlanner.plan(all files)  →  RenameExecutor.execute()
+                   → RenameJournal.record()        (Undo, survives restart)
+3. Embed           MetadataEmbedder.embed(job, tools), 3 files in parallel
+4. Outcome         MediaRecord.outcome = done | warning | failed | skipped
+                   ApplySummary → snackbar + statistics (successes only)
 ```
 
-**Key methods:** `addFiles()`, `matchFiles()`, `renameFiles()`, `undo()`, `clearAll()`
+### Rename safety (`core/rename/`)
 
-### SettingsService
-ChangeNotifier that persists all user settings to a **SQLite** database via `sqflite_common_ffi`. The database lives in `UserData/` (AppData/Roaming).
+- **Plan before touching anything.** Targets that exist on disk, or that another file in the batch wants, get `" (2)"`, `" (3)"` … before the extension. Files keeping their name claim it first. Windows names are compared case-insensitively; case-only renames work.
+- **Never overwrite.** `File.rename` on Windows silently replaces an existing target, so every move checks the target first.
+- **Two phases.** All movers go to unique temp names, then to their targets — swaps (A↔B) and chains (A→B→C) are safe.
+- **Per-file rollback.** A locked file fails alone and is put back; the rest of the batch continues.
+- **Undo** reads the journal and runs the same planner/executor in reverse, so it can't overwrite anything either.
 
-**Settings managed:** theme mode, accent color, API keys (TMDB/OMDb/AniDB), metadata provider, naming templates, tool paths (FFmpeg/mkvpropedit/AtomicParsley), excluded folders, number-padding digits, metadata-only mode.
+### Embed safety (`core/embed/`)
 
-On startup, saved tool paths are validated and auto-corrected if the app has been moved (portable app support).
+| Format | Primary | Fallback |
+|--------|---------|----------|
+| MKV | `mkvpropedit` — in place, one call: delete old covers + tags + segment title + new cover | FFmpeg |
+| MP4 / M4V | `AtomicParsley --output temp` → verify → swap | FFmpeg |
 
-### CoreBackend
+Rules (each one comes from a real bug report — see CHANGELOG 1.1.9):
 
-Handles metadata embedding and filename generation.
+1. **FFmpeg always uses `-map 0`** — otherwise it keeps one stream per type and drops extra audio, subtitles and fonts.
+2. **Cover metadata targets only the new attachment** (`-metadata:s:t:<n>`); plain `-metadata:s:t` relabels every font as `image/jpeg`.
+3. **No escaping of metadata values** — arguments go straight to the process, no shell.
+4. **Write to a temp file next to the original, verify, then swap.** `OutputCheck` compares ffprobe stream layouts: video/audio/subtitle/font counts must not drop, attachment MIME types must be unchanged, duration must match, cover count must be as expected. Only then `SafeFile.replace` swaps by rename (original → `.mymeta-old`, temp → original, delete old), so a complete file exists at every moment.
+5. **If the cover is the problem, skip the cover**, not the file → status `coverSkipped`.
+6. **mkvpropedit exit code 1 = success with warnings**, not failure.
+7. **After mkvpropedit edits in place, the file is re-probed.** If something changed unexpectedly, no FFmpeg fallback is run on top (the user is told to restore from backup).
+8. **Optional backup** (`keepBackup`) copies the file to `UserData/Backups` before any change; if the backup fails, the file isn't touched.
 
-**Embedding priority per format:**
+`EmbedResult` carries `status`, `method` (which tool did it) and a `message`. `FileStateService` turns it into a plain-language `ApplyOutcome` for the file card ("Renamed · Info and cover saved", "Not changed — the file is open in another program"); tool names and tool output only go to the log.
 
-- MP4: AtomicParsley → FFmpeg fallback
-- MKV: mkvpropedit (XML tags + cover attachment) → FFmpeg fallback
+### What gets written
 
-**Filename generation** uses template substitution (`{movie_name}`, `{year}`, `{series_name}`, `{season_number}`, `{episode_number}`, `{episode_title}`) with configurable digit padding for season/episode numbers.
+| Field | MKV tag (mkvpropedit & FFmpeg) | MP4 (AtomicParsley) | MP4 (FFmpeg) |
+|-------|------------------------------|---------------------|--------------|
+| Title | `TITLE` + segment title* | `©nam` (container title) | `title` |
+| Year | `DATE_RELEASED` | `©day` | `date` |
+| Description | `DESCRIPTION`, `SYNOPSIS` | `desc` (≤250), `ldes` | `description`, `synopsis` |
+| Genres | `GENRE` (all, comma-separated) | `©gen` (all) | `genre` (all) |
+| Director | `DIRECTOR` | `©ART` + iTunMOVI `directors` | `artist` |
+| Cast | `ACTOR` | iTunMOVI `cast` | — |
+| TV | `SEASON/PART_NUMBER`, `EPISODE/PART_NUMBER`, `EPISODE/TITLE` | `tvsh`, `tvsn`, `tves`, `tven`, `stik` | `show`, `season_number`, `episode_sort`, `episode_id`, `media_type` |
+| Cover | attachment `cover.jpg/png/webp` (real MIME type) | `covr` (old artwork removed) | `attached_pic` |
 
-**FFmpeg path resolution:** `UserData/tools/ffmpeg/` → app directory → system PATH, cached for the session.
-
-### API Services
-Each service uses the shared `HttpClient` (15-second timeout, retry logic).
-
-| Service       | Source         | Format    |
-|---------------|----------------|-----------|
-| `TmdbService` | themoviedb.org | JSON      |
-| `OmdbService` | omdbapi.com    | JSON      |
-| `AnidbService`| AniDB + Jikan  | XML + JSON|
-
-All services support title overrides and episode-specific metadata (description, title).
-
-### PosterCacheService
-
-Downloads cover art from TMDB/OMDb URLs, resizes via FFmpeg (if available), and stores locally in `UserData/cache/`. Falls back to caching the original download when FFmpeg resize is unavailable.
-
-### UpdateService
-
-Checks the GitHub Releases API for new versions. Downloads the release ZIP into `UserData/Updates/`, extracts it, and applies the update via a hidden PowerShell script that waits for the app to close before replacing files. `UserData/` is preserved across updates.
-
----
-
-## UI Architecture
-
-### State Management
-Provider pattern — two root ChangeNotifiers injected at app startup:
-
-```dart
-MultiProvider(
-  providers: [
-    ChangeNotifierProvider(create: (_) => SettingsService()),
-    ChangeNotifierProvider(create: (_) => FileStateService()),
-  ],
-  child: MyApp(),
-)
-```
-
-Widgets subscribe with `context.watch<T>()` or read once with `context.read<T>()`.
-
-### Centralized Card System (`app_card.dart`)
-
-All settings-style UI is built from these composable components:
-
-- **`AppCard`** — titled card container with icon and optional description
-- **`AppCardHeader`** — icon + bold title + grey description on one line
-- **`AppSettingRow`** — label/description on the left, control widget on the right
-- **`AppLabeledInput`** — inline label + text input field
-
-Always use these components for new settings UI. Do not introduce one-off styled containers.
-
-### Custom Titlebar
-Replaces the OS titlebar. Handles drag-to-move, double-click maximize, and min/max/close buttons. Theme-aware.
-
-### Sidebar Navigation
-Auto-hide vertical sidebar. Icons + labels, accent-color highlight, soft glow on active tab. Tabs: Renamer, Formats, Settings.
+\* mkvpropedit writes the plain title to the `TITLE` tag and the formatted title ("Movie (Year)", "Show S01E02: Episode") to the segment title and video track name. FFmpeg can only set one, so it writes the formatted title.
 
 ---
 
 ## External Tools
 
-Tools are **not bundled** — they are downloaded by the user via Settings → Setup Tools and stored in `UserData/tools/`.
+Tools are downloaded via Settings → Setup Tools into `UserData/tools/`. `ToolResolver` finds them in this order: UserData → folder configured in Settings → next to the exe → system PATH (FFmpeg/ffprobe only). `ToolResolver.resolveToolSet()` resolves everything one Apply needs.
 
-| Tool                     | Purpose                                | Speed vs FFmpeg |
-|--------------------------|----------------------------------------|-----------------|
-| FFmpeg                   | Metadata embedding fallback (required) | baseline        |
-| AtomicParsley            | Fast MP4 metadata embedding            | ~60–120× faster |
-| MKVToolNix (mkvpropedit) | Fast MKV metadata embedding            | ~60–120× faster |
+| Tool | Purpose |
+|------|---------|
+| FFmpeg + ffprobe | Fallback writer; ffprobe verifies every output (required) |
+| MKVToolNix (mkvpropedit, mkvmerge) | Fast in-place MKV editing; mkvmerge identifies attachments |
+| AtomicParsley | MP4 metadata, artwork and iTunMOVI |
 
----
-
-## External Dependencies
-
-**UI & Platform:**
-
-- `window_manager` — custom titlebar and window control
-- `provider` — state management
-- `flutter_markdown` — markdown rendering
-
-**File Handling:**
-
-- `file_picker` — file selection dialog
-- `desktop_drop` — drag-and-drop
-- `path` / `path_provider` — path manipulation and platform directories
-
-**Storage:**
-
-- `sqflite_common_ffi` + `sqlite3_flutter_libs` — SQLite for settings persistence
-
-**Networking:**
-
-- `http` — TMDB/OMDb/AniDB API requests
-- `dio` — update download with progress tracking
-- `url_launcher` — open URLs in browser
-
-**Data Processing:**
-
-- `xml` — AniDB XML parsing
-- `archive` — ZIP extraction for updates
-- `package_info_plus` — read app version at runtime
+All tool calls go through `ToolRunner` (30 min timeout for writes, 1 min for probes; hung processes are killed).
 
 ---
 
-## Security & Privacy
+## State Management
 
-- API keys stored locally in SQLite, never hardcoded
-- All processing happens on-device; only metadata queries leave the machine
-- Network requests go only to TMDB, OMDb, AniDB, and GitHub Releases
-- No telemetry or analytics
+Provider with two root ChangeNotifiers: `SettingsService` and `FileStateService`. `_inputFiles[i]` and `_matchResults[i]` describe the same file; additions keep both lists the same length, and removals are refused while an Apply is running so indices stay stable.
 
----
+### UI building blocks
 
-## Performance
+Settings are grouped by task (Metadata Lookup → When Applying → Tools → Help & Logs → Appearance → Updates) and built from `AppCard` (optionally collapsible with a status chip and summary), `AppSettingRow`, `AppLabeledInput` and `AppCardDivider` (`widgets/app_card.dart`). Per-file Apply results are shown by `_OutcomeLine` in `renamer_page.dart`.
 
-- **Codec copy** (`-c copy`) — FFmpeg embeds metadata without re-encoding; no quality loss
-- **Parallel fetching** — `Future.wait()` for concurrent metadata requests
-- **FFmpeg path cached** — discovered once per session
-- **Poster cache** — avoids re-downloading the same cover art
+**Messages:** the UI shows short, useful text only. Every failure uses `SnackbarHelper.showFailure`, which names the log location and has an *Open log* button (`utils/log_access.dart`). See [docs/DESIGN.md](docs/DESIGN.md).
 
 ---
 
-## Build & Distribution
+## Testing
 
-```bash
-# Development
-flutter run -d windows
-
-# Release
-flutter build windows --release
+```powershell
+flutter test --exclude-tags integration      # unit tests, no tools needed
+./scripts/run-integration-tests.ps1          # downloads tools, runs real-file tests, cleans up
 ```
 
-The portable distribution is a flat folder (no installer):
-```
-MyMeta-v1.x.x/
-├── MyMeta.exe
-├── flutter_windows.dll
-└── data/
-```
+Integration tests generate small MKV/MP4 files with ffmpeg (multiple audio and subtitle tracks, embedded fonts) and check stream preservation, tags, cover replacement, fallbacks and failure safety for every writer. They are skipped when the `MYMETA_*` tool paths are not set. CI (`.github/workflows/build_windows.yml`) runs analyze, unit tests and integration tests before building the release.
 
-`UserData/` (AppData/Roaming/MyMeta) contains all user data: settings DB, tool binaries, poster cache, update downloads. It is preserved across updates and app moves.
+The update flow has its own PowerShell harness — see [docs/TESTING.md](docs/TESTING.md).
 
 ---
 
 ## Code Style
 
 - Classes: `PascalCase` | Files: `snake_case.dart` | Variables: `camelCase`
-- One widget/service per file; small private helpers may live alongside their parent
-- Use `AppCard` and its sub-components for all settings-style UI
-- Use `HttpClient` wrapper for all external HTTP calls
-- Use `SafeParser` utilities for untrusted/nullable external data
-- DRY: extract repeated logic into shared utils; do not duplicate embedding or parsing code
-- No comments unless the *why* is non-obvious from the code itself
+- File operations go through `core/` — never call `File.rename`/`delete` on user media directly from UI or services
+- External tools go through `ToolRunner`; tool locations through `ToolResolver`; data paths through `AppPaths`
+- Use `AppCard` components for settings UI; report failures with `SnackbarHelper.showFailure` (plain text on screen, details in the log)
+- Use the `ApiClient` wrapper for HTTP and `SafeParser` for untrusted data
+- New safety behaviour needs an integration test with the real tools
+- Comment the *why*, not the *what*
 
 ---
 
 ## Additional Resources
 
-- [Flutter Documentation](https://flutter.dev/docs)
-- [FFmpeg Documentation](https://ffmpeg.org/documentation.html)
-- [TMDB API Docs](https://developers.themoviedb.org/3)
-- [OMDb API Docs](http://www.omdbapi.com/)
-- [AniDB API Docs](https://wiki.anidb.net/API)
+- [FFmpeg stream selection](https://ffmpeg.org/ffmpeg.html#Stream-selection)
+- [mkvpropedit](https://mkvtoolnix.download/doc/mkvpropedit.html)
+- [AtomicParsley](https://github.com/wez/atomicparsley)
+- [Matroska tags](https://www.matroska.org/technical/tagging.html)
+- [TMDB API](https://developer.themoviedb.org/docs) · [OMDb API](http://www.omdbapi.com/) · [AniDB API](https://wiki.anidb.net/API)

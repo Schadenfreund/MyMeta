@@ -1,0 +1,5 @@
+tags:
+  # Tests that run the real FFmpeg / MKVToolNix / AtomicParsley binaries.
+  # Run them with scripts/run-integration-tests.ps1 (downloads the tools,
+  # sets MYMETA_* paths, cleans up). Without the paths they are skipped.
+  integration:

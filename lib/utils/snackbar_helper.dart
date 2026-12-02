@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/settings_service.dart';
 import '../theme/app_theme.dart';
+import 'log_access.dart';
 
 /// Helper for showing consistently-styled, themed snackbars throughout the app.
 ///
@@ -52,6 +53,20 @@ class SnackbarHelper {
         actionLabel: actionLabel,
         onAction: onAction,
         duration: duration ?? const Duration(seconds: 4));
+  }
+
+  /// For anything that went wrong: a short, specific message plus where the
+  /// technical details are, with an "Open log" button. Technical output never
+  /// goes into the UI itself — only into the log.
+  static void showFailure(BuildContext context, String message) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    _show(context,
+        message: '$message\nDetails: UserData\\logs\\mymeta.log',
+        icon: Icons.error_outline,
+        accent: isDark ? AppColors.darkDanger : AppColors.lightDanger,
+        actionLabel: 'Open log',
+        onAction: () => LogAccess.openLog(context),
+        duration: const Duration(seconds: 10));
   }
 
   static void _show(

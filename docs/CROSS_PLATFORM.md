@@ -1,8 +1,14 @@
-# Cross-Platform Release Guide (macOS & Linux)
+# Cross-Platform Plan (macOS & Linux)
 
-## Current Status
+> **Planning notes — MyMeta currently ships for Windows only.**
+> Already done since this was written: tool lookup is platform-aware
+> (`ToolResolver`, no hard-coded `.exe` except Windows-only paths), the
+> updater is OS-aware (`UpdateInstaller`: Windows self-installs, Linux/macOS
+> open the download page), and update archives can be `.zip` or `.tar.gz`.
+> The remaining work below (enabling the platforms, tool download URLs per OS,
+> packaging) is still open.
 
-Your Flutter app is **95% cross-platform ready** but has Windows-specific code that needs updating.
+## Original assessment
 
 ---
 

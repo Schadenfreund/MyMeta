@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as p;
+import '../core/app_paths.dart';
 import 'update_installer.dart';
 
 /// A pending update that has been downloaded and is ready to install.
@@ -108,8 +109,7 @@ class UpdateService {
 
   /// `<appDir>/UserData/Updates/` — staging dir for downloads, scripts, logs.
   static String getUpdatesDir() {
-    final exeDir = p.dirname(Platform.resolvedExecutable);
-    return p.join(exeDir, 'UserData', 'Updates');
+    return p.join(AppPaths.userData, 'Updates');
   }
 
   /// Path to the install log written by the script on the last update run,
@@ -302,11 +302,11 @@ class UpdateService {
                 e.type == DioExceptionType.receiveTimeout ||
                 e.type == DioExceptionType.connectionError
             ? 'No network connection.'
-            : 'Network error: ${e.message ?? e.type.name}.',
+            : 'Could not reach GitHub. Check your internet connection.',
       );
     } catch (e) {
       debugPrint('❌ Error checking for updates: $e');
-      return UpdateCheckResult.failed('Unexpected error: $e');
+      return UpdateCheckResult.failed('Could not check for updates.');
     }
   }
 

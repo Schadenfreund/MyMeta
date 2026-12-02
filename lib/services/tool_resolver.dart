@@ -2,6 +2,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import '../constants/app_constants.dart';
+import '../core/app_paths.dart';
+import '../core/embed/embed_models.dart';
 import 'settings_service.dart';
 
 /// Single source of truth for locating external CLI tools used by MyMeta
@@ -76,6 +78,20 @@ class ToolResolver {
     return null;
   }
 
+  /// Resolve every tool used for embedding in one go.
+  ///
+  /// FFmpeg/ffprobe fall back to the system PATH (bare name); a missing PATH
+  /// tool simply fails to start and is reported per file.
+  static Future<ToolSet> resolveToolSet({SettingsService? settings}) async {
+    return ToolSet(
+      ffmpeg: await resolveExe('ffmpeg', settings: settings, usePathFallback: true),
+      ffprobe: await resolveExe('ffprobe', settings: settings, usePathFallback: true),
+      mkvpropedit: await resolveExe('mkvpropedit', settings: settings),
+      mkvmerge: await resolveExe('mkvmerge', settings: settings),
+      atomicParsley: await resolveExe('AtomicParsley', settings: settings),
+    );
+  }
+
   /// Folder that contains the resolved executable, or `null` if the tool
   /// could not be located. Used by [SettingsService] auto-fix, which stores
   /// directories rather than full executable paths.
@@ -95,12 +111,7 @@ class ToolResolver {
   /// Look for the tool under `UserData/tools/<subdir>/`.
   static String? _searchUserData(String toolName, String exeName) {
     try {
-      final base = p.join(
-        p.dirname(Platform.resolvedExecutable),
-        'UserData',
-        'tools',
-        ToolConfig.getSubdirectory(toolName),
-      );
+      final base = p.join(AppPaths.tools, ToolConfig.getSubdirectory(toolName));
       return _searchFolder(base, exeName);
     } catch (e) {
       debugPrint('ToolResolver: UserData search failed for $toolName: $e');
@@ -142,6 +153,7 @@ class ToolResolver {
       case 'ffprobe':
         return s.ffmpegPath;
       case 'mkvpropedit':
+      case 'mkvmerge':
         return s.mkvpropeditPath;
       case 'atomicparsley':
         return s.atomicparsleyPath;
