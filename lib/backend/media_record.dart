@@ -1,13 +1,44 @@
 import 'package:path/path.dart' as p;
 import 'filename_parser.dart';
 
+/// Result of the last Apply for one file, shown on its card.
+enum ApplyStatus {
+  /// Renamed and/or metadata written as requested.
+  done,
+
+  /// Done, but with something worth knowing (cover skipped, name suffixed).
+  warning,
+
+  /// Nothing (or only the rename) happened; see [ApplyOutcome.message].
+  failed,
+
+  /// Not processed (e.g. no match yet).
+  skipped,
+}
+
+class ApplyOutcome {
+  final ApplyStatus status;
+  final String message;
+  const ApplyOutcome(this.status, this.message);
+}
+
 class MediaRecord {
   final String fullFilePath;
   final String fileName;
   late ParsedMetadata metadata;
   String? formattedTitle; // To store the result
+
+  /// Where the file is after Apply. Set as soon as the file has been
+  /// processed (even if embedding then failed) so the app always knows the
+  /// file's current location.
   String? renamedPath;
   bool get isRenamed => renamedPath != null;
+
+  /// Outcome of the last Apply, or `null` if never applied.
+  ApplyOutcome? outcome;
+
+  /// Current location on disk.
+  String get currentPath => renamedPath ?? fullFilePath;
 
   MediaRecord(this.fullFilePath) : fileName = p.basename(fullFilePath) {
     _analyze();
@@ -35,8 +66,6 @@ class MediaRecord {
   }
 
   void _analyze() {
-    // In original: logic to strip excluded folders
-    // Here we just use the parser on the filename for simplicity
     metadata = FilenameParser.parse(fullFilePath);
   }
 

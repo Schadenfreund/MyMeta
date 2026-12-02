@@ -16,6 +16,7 @@ import '../widgets/inline_metadata_editor.dart';
 import '../widgets/cover_picker_modal.dart';
 import '../theme/app_theme.dart';
 import '../utils/snackbar_helper.dart';
+import '../core/app_log.dart';
 import 'package:path/path.dart' as p;
 
 class RenamerPage extends StatefulWidget {
@@ -57,7 +58,7 @@ class _RenamerPageState extends State<RenamerPage> {
         if (ffmpegMissing && added > withMetadata) {
           SnackbarHelper.showWarning(
             context,
-            'FFmpeg not found. Configure in Settings → FFmpeg to read embedded metadata.',
+            'Install the tools in Settings › Tools so MyMeta can read existing info from your files.',
           );
         }
 
@@ -150,7 +151,7 @@ class _RenamerPageState extends State<RenamerPage> {
             if (context.mounted) {
               SnackbarHelper.showWarning(
                 context,
-                'FFmpeg not found. Configure in Settings → FFmpeg to read embedded metadata.',
+                'Install the tools in Settings › Tools so MyMeta can read existing info from your files.',
               );
             }
           });
@@ -221,7 +222,9 @@ class _RenamerPageState extends State<RenamerPage> {
         ),
 
         // Floating Action Buttons (bottom right) - only when files exist
-        if (hasFiles && !fileState.isLoading && !_isSearchingAll)
+        if ((hasFiles || fileState.canUndo) &&
+            !fileState.isLoading &&
+            !_isSearchingAll)
           Positioned(
             right: AppSpacing.md,
             bottom: AppSpacing.md,
@@ -243,7 +246,7 @@ class _RenamerPageState extends State<RenamerPage> {
                       if (!hasTmdb && !hasOmdb && !hasAnidb) {
                         SnackbarHelper.showWarning(
                           context,
-                          'No API keys configured. Go to Settings to add at least one (TMDB, OMDb, or AniDB).',
+                          'To search, add a free API key in Settings › Metadata Lookup.',
                         );
                         return;
                       }
@@ -308,7 +311,7 @@ class _RenamerPageState extends State<RenamerPage> {
                         } else {
                           SnackbarHelper.showWarning(
                             context,
-                            'No metadata found. Try editing manually.',
+                            'No matches found. Try a different title in the search, or edit the details by hand.',
                           );
                         }
                       }
@@ -333,14 +336,16 @@ class _RenamerPageState extends State<RenamerPage> {
                   const SizedBox(width: 8),
                 ],
 
-                // Apply-mode toggles: Rename / Cover / Fields
+                // Apply-mode toggles: Rename / Cover / Info
                 if (hasFiles) ...[
+                  _groupDivider(isDark),
                   _buildApplyToggle(
                     context,
                     icon: Icons.drive_file_rename_outline,
+                    label: 'Rename',
                     isActive: settings.doRename,
-                    activeTooltip: 'Rename: ON — file will be renamed on disk',
-                    inactiveTooltip: 'Rename: OFF — filename will not change',
+                    activeTooltip: 'Files get their new names. Click to keep the current names.',
+                    inactiveTooltip: 'File names stay as they are. Click to rename files.',
                     onTap: () => settings.setDoRename(!settings.doRename),
                     isDark: isDark,
                     accentColor: settings.accentColor,
@@ -349,9 +354,10 @@ class _RenamerPageState extends State<RenamerPage> {
                   _buildApplyToggle(
                     context,
                     icon: Icons.image_outlined,
+                    label: 'Cover',
                     isActive: settings.doCover,
-                    activeTooltip: 'Cover: ON — existing cover will be replaced',
-                    inactiveTooltip: 'Cover: OFF — existing cover will be kept',
+                    activeTooltip: 'The poster is saved into each file. Click to keep existing covers.',
+                    inactiveTooltip: 'Existing covers are kept. Click to save the poster into each file.',
                     onTap: () => settings.setDoCover(!settings.doCover),
                     isDark: isDark,
                     accentColor: settings.accentColor,
@@ -360,9 +366,10 @@ class _RenamerPageState extends State<RenamerPage> {
                   _buildApplyToggle(
                     context,
                     icon: Icons.sell_outlined,
+                    label: 'Info',
                     isActive: settings.doEmbedFields,
-                    activeTooltip: 'Metadata: ON — fields (genre, actors, etc.) will be written',
-                    inactiveTooltip: 'Metadata: OFF — metadata fields will not be changed',
+                    activeTooltip: 'Title, year, genres, cast and description are saved into each file. Click to leave them unchanged.',
+                    inactiveTooltip: 'Info inside the files is left unchanged. Click to save title, genres, cast and more.',
                     onTap: () => settings.setDoEmbedFields(!settings.doEmbedFields),
                     isDark: isDark,
                     accentColor: settings.accentColor,
@@ -375,44 +382,96 @@ class _RenamerPageState extends State<RenamerPage> {
                   _buildMinimalIconButton(
                     context,
                     icon: Icons.check,
+                    label: 'Apply all',
                     tooltip: _applyTooltip(settings),
                     onPressed: () async {
                       setState(() => _expandedIndex = null);
                       final settings = context.read<SettingsService>();
-                      final tvCount = fileState.matchResults
-                          .where((r) => r.type == 'episode')
-                          .length;
-                      final movieCount = fileState.matchResults
-                          .where((r) => r.type == 'movie')
-                          .length;
-                      await fileState.renameFiles(settings: settings);
-                      if (!context.mounted) return;
-                      if (tvCount > 0) {
-                        await settings.incrementTvShowMatches(tvCount);
+                      final summary =
+                          await fileState.renameFiles(settings: settings);
+                      // Count only files that were actually applied.
+                      if (summary.episodesApplied > 0) {
+                        unawaited(settings
+                            .incrementTvShowMatches(summary.episodesApplied));
                       }
-                      if (movieCount > 0) {
-                        await settings.incrementMovieMatches(movieCount);
+                      if (summary.moviesApplied > 0) {
+                        unawaited(settings
+                            .incrementMovieMatches(summary.moviesApplied));
+                      }
+                      if (!context.mounted) return;
+                      final text = summary.describe();
+                      if (summary.failed > 0) {
+                        SnackbarHelper.showFailure(context,
+                            '${summary.failed} of ${summary.total} file(s) could not be processed. Each file shows why.');
+                      } else if (summary.warnings > 0 || summary.skipped > 0) {
+                        SnackbarHelper.showWarning(context, text);
+                      } else if (summary.total > 0) {
+                        SnackbarHelper.showSuccess(context, text);
                       }
                     },
                     isDark: isDark,
-                    isPrimary: false,
+                    isPrimary: true,
                     accentColor: settings.accentColor,
                   ),
                   const SizedBox(width: 8),
                 ],
 
+                if (hasFiles) _groupDivider(isDark),
+
+                // Undo last rename batch (survives restarts)
+                if (fileState.canUndo) ...[
+                  _buildMinimalIconButton(
+                    context,
+                    icon: Icons.undo,
+                    tooltip: 'Undo last rename (file names only)',
+                    onPressed: () async {
+                      final confirmed = await showDialog<bool>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: const Text('Undo last rename?'),
+                          content: const Text(
+                              'Files from the last Apply get their previous names back. '
+                              'Metadata and covers that were written stay in the files.'),
+                          actions: [
+                            TextButton(
+                                onPressed: () => Navigator.pop(ctx, false),
+                                child: const Text('Cancel')),
+                            FilledButton(
+                                onPressed: () => Navigator.pop(ctx, true),
+                                child: const Text('Undo')),
+                          ],
+                        ),
+                      );
+                      if (confirmed != true || !context.mounted) return;
+                      setState(() => _expandedIndex = null);
+                      final r = fileState.undo();
+                      if (r.failed > 0) {
+                        SnackbarHelper.showFailure(context,
+                            'Restored ${r.restored} name(s). ${r.failed} file(s) could not be restored — they were moved, deleted or are open in another program.');
+                      } else {
+                        SnackbarHelper.showSuccess(
+                            context, 'Restored ${r.restored} file name(s)');
+                      }
+                    },
+                    isDark: isDark,
+                    iconColor: settings.accentColor,
+                  ),
+                  const SizedBox(width: 8),
+                ],
+
                 // Clear All Button
-                _buildMinimalIconButton(
-                  context,
-                  icon: Icons.close,
-                  tooltip: 'Clear All',
-                  onPressed: () {
-                    setState(() => _expandedIndex = null);
-                    fileState.clearAll();
-                  },
-                  isDark: isDark,
-                  isDestructive: false, // Make it grey instead of red
-                ),
+                if (hasFiles)
+                  _buildMinimalIconButton(
+                    context,
+                    icon: Icons.close,
+                    tooltip: 'Clear All',
+                    onPressed: () {
+                      setState(() => _expandedIndex = null);
+                      fileState.clearAll();
+                    },
+                    isDark: isDark,
+                    isDestructive: false, // Make it grey instead of red
+                  ),
               ],
             ),
           ),
@@ -589,6 +648,7 @@ class _RenamerPageState extends State<RenamerPage> {
     bool isDestructive = false,
     Color? accentColor,
     Color? iconColor,
+    String? label,
   }) {
     final Color buttonColor = isPrimary
         ? (accentColor ?? Theme.of(context).colorScheme.primary)
@@ -615,8 +675,11 @@ class _RenamerPageState extends State<RenamerPage> {
           onTap: onPressed,
           borderRadius: BorderRadius.circular(10),
           child: Container(
-            width: 40,
+            width: label == null ? 40 : null,
             height: 40,
+            padding: label == null
+                ? null
+                : const EdgeInsets.symmetric(horizontal: 14),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(10),
               border: isPrimary
@@ -626,10 +689,20 @@ class _RenamerPageState extends State<RenamerPage> {
                           isDark ? AppColors.darkBorder : AppColors.lightBorder,
                     ),
             ),
-            child: Icon(
-              icon,
-              size: 20,
-              color: effectiveIconColor,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 20, color: effectiveIconColor),
+                if (label != null) ...[
+                  const SizedBox(width: 6),
+                  Text(label,
+                      style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: effectiveIconColor)),
+                ],
+              ],
             ),
           ),
         ),
@@ -641,6 +714,7 @@ class _RenamerPageState extends State<RenamerPage> {
   Widget _buildApplyToggle(
     BuildContext context, {
     required IconData icon,
+    required String label,
     required bool isActive,
     required String activeTooltip,
     required String inactiveTooltip,
@@ -648,43 +722,66 @@ class _RenamerPageState extends State<RenamerPage> {
     required bool isDark,
     required Color accentColor,
   }) {
-    final bgColor = isActive ? accentColor : (isDark ? AppColors.darkSurface : AppColors.lightSurface);
-    final iconColor = isActive ? Colors.white : (isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary);
+    final bgColor = isActive ? accentColor.withOpacity(0.15) : (isDark ? AppColors.darkSurface : AppColors.lightSurface);
+    final fgColor = isActive ? accentColor : (isDark ? AppColors.darkTextTertiary : AppColors.lightTextTertiary);
 
     return Tooltip(
       message: isActive ? activeTooltip : inactiveTooltip,
       child: Material(
         color: bgColor,
         borderRadius: BorderRadius.circular(10),
-        elevation: isActive ? 2 : 1,
+        elevation: 1,
         child: InkWell(
           onTap: onTap,
           borderRadius: BorderRadius.circular(10),
           child: Container(
-            width: 40,
             height: 40,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(10),
-              border: isActive
-                  ? null
-                  : Border.all(color: isDark ? AppColors.darkBorder : AppColors.lightBorder),
+              border: Border.all(
+                  color: isActive
+                      ? accentColor.withOpacity(0.5)
+                      : (isDark ? AppColors.darkBorder : AppColors.lightBorder)),
             ),
-            child: Icon(icon, size: 20, color: iconColor),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(isActive ? Icons.check_box : Icons.check_box_outline_blank,
+                    size: 16, color: fgColor),
+                const SizedBox(width: 6),
+                Icon(icon, size: 16, color: fgColor),
+                const SizedBox(width: 4),
+                Text(label,
+                    style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: fgColor,
+                        decoration: isActive ? null : TextDecoration.lineThrough)),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
 
+  Widget _groupDivider(bool isDark) => Container(
+        width: 1,
+        height: 24,
+        margin: const EdgeInsets.only(right: 8),
+        color: isDark ? AppColors.darkBorder : AppColors.lightBorder,
+      );
+
   /// Builds the Apply All button tooltip summarising which operations are enabled.
   String _applyTooltip(SettingsService settings) {
     final ops = [
       if (settings.doRename) 'rename',
       if (settings.doCover) 'cover',
-      if (settings.doEmbedFields) 'metadata',
+      if (settings.doEmbedFields) 'info',
     ];
-    if (ops.isEmpty) return 'Apply (nothing enabled)';
-    return 'Apply: ${ops.join(' + ')}';
+    if (ops.isEmpty) return 'Nothing is selected — turn on Rename, Cover or Info first';
+    return 'Apply to every file that is not done yet: ${ops.join(', ')}';
   }
 
   // Inline Add Files Card
@@ -933,6 +1030,8 @@ class _RenamerPageState extends State<RenamerPage> {
                                       fontStyle: FontStyle.italic,
                                     ),
                           ),
+                        if (input.outcome != null)
+                          _OutcomeLine(outcome: input.outcome!, isDark: isDark),
                       ],
                     ),
                   ),
@@ -1012,17 +1111,38 @@ class _RenamerPageState extends State<RenamerPage> {
                   } else if (result.type == 'movie') {
                     unawaited(settings.incrementMovieMatches(1));
                   }
-                  SnackbarHelper.showSuccess(
-                      context, 'File renamed successfully!');
-                } else {
-                  SnackbarHelper.showError(context,
-                      'Failed to rename file. Check console for details.');
                 }
+                _showOutcomeSnackbar(context, fileState, index);
               },
             ),
         ],
       ),
     );
+  }
+
+  static const _searchFailedText =
+      'Search failed. Check your internet connection and API key '
+      '(details in the log: Settings › Help & Logs).';
+
+  /// Snackbar for a single-file Apply, using that file's outcome message.
+  void _showOutcomeSnackbar(
+      BuildContext context, FileStateService fileState, int index) {
+    final outcome = index < fileState.inputFiles.length
+        ? fileState.inputFiles[index].outcome
+        : null;
+    if (outcome == null) {
+      SnackbarHelper.showFailure(context, 'This file could not be processed.');
+      return;
+    }
+    switch (outcome.status) {
+      case ApplyStatus.done:
+        SnackbarHelper.showSuccess(context, outcome.message);
+      case ApplyStatus.warning:
+      case ApplyStatus.skipped:
+        SnackbarHelper.showWarning(context, outcome.message);
+      case ApplyStatus.failed:
+        SnackbarHelper.showFailure(context, outcome.message);
+    }
   }
 
   String _buildMetadataPreview(MatchResult output, {int seasonDigits = 2, int episodeDigits = 2}) {
@@ -1107,19 +1227,16 @@ class _RenamerPageState extends State<RenamerPage> {
           }
         });
 
-        if (success) {
-          // Increment statistics for successfully renamed files
+        if (success && index < fileState.matchResults.length) {
+          // Increment statistics for successfully applied files
           final output = fileState.matchResults[index];
           if (output.type == 'episode') {
-            await settings.incrementTvShowMatches(1);
+            unawaited(settings.incrementTvShowMatches(1));
           } else if (output.type == 'movie') {
-            await settings.incrementMovieMatches(1);
+            unawaited(settings.incrementMovieMatches(1));
           }
-
-          SnackbarHelper.showSuccess(context, 'Applied successfully!');
-        } else {
-          SnackbarHelper.showError(context, 'Failed to apply.');
         }
+        _showOutcomeSnackbar(context, fileState, index);
       },
       tooltip: "Apply metadata to file",
     );
@@ -1156,7 +1273,7 @@ class _RenamerPageState extends State<RenamerPage> {
     if (api == null) {
       SnackbarHelper.showWarning(
         context,
-        'No API keys configured. Go to Settings to add at least one (TMDB, OMDb, or AniDB).',
+        'To search, add a free API key in Settings › Metadata Lookup.',
       );
       return;
     }
@@ -1207,10 +1324,11 @@ class _RenamerPageState extends State<RenamerPage> {
                       errorMessage = 'No results found';
                     }
                   });
-                } catch (e) {
+                } catch (e, st) {
+                  AppLog.error('Search failed', e, st);
                   setModalState(() {
                     isSearching = false;
-                    errorMessage = 'Search failed: $e';
+                    errorMessage = _searchFailedText;
                   });
                 }
               });
@@ -1241,10 +1359,11 @@ class _RenamerPageState extends State<RenamerPage> {
                     errorMessage = 'No results found for "$query"';
                   }
                 });
-              } catch (e) {
+              } catch (e, st) {
+                AppLog.error('Search failed for "$query"', e, st);
                 setModalState(() {
                   isSearching = false;
-                  errorMessage = 'Search failed: $e';
+                  errorMessage = _searchFailedText;
                 });
               }
             }
@@ -1596,13 +1715,12 @@ class _TitleGroup {
   final List<int> unmatchedIndices;
   final TextEditingController sharedController;
   final List<TextEditingController> perFileControllers;
-  bool expanded;
+  bool expanded = false;
 
   _TitleGroup({
     required this.unmatchedIndices,
     required this.sharedController,
     required this.perFileControllers,
-    this.expanded = false,
   });
 
   void dispose() {
@@ -1963,6 +2081,49 @@ class _SearchAllConfirmationDialogState
 }
 
 /// Small accent-coloured badge showing the number of files in a group.
+/// One-line result of the last Apply for a file (icon + message).
+class _OutcomeLine extends StatelessWidget {
+  final ApplyOutcome outcome;
+  final bool isDark;
+  const _OutcomeLine({required this.outcome, required this.isDark});
+
+  @override
+  Widget build(BuildContext context) {
+    final (IconData icon, Color color) = switch (outcome.status) {
+      ApplyStatus.done => (Icons.check_circle_outline, AppColors.lightSuccess),
+      ApplyStatus.warning => (Icons.info_outline,
+          isDark ? AppColors.darkWarning : const Color(0xFFB7791F)),
+      ApplyStatus.failed => (Icons.error_outline, AppColors.lightDanger),
+      ApplyStatus.skipped => (Icons.remove_circle_outline,
+          isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary),
+    };
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Tooltip(
+        message: outcome.message,
+        waitDuration: const Duration(milliseconds: 400),
+        child: Row(
+          children: [
+            Icon(icon, size: 14, color: color),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(
+                outcome.message,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context)
+                    .textTheme
+                    .bodySmall
+                    ?.copyWith(fontSize: 12, color: color),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _FileBadge extends StatelessWidget {
   final int count;
   final Color accentColor;

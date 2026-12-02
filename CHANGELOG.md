@@ -1,59 +1,61 @@
 # Changelog
 
-All notable changes to MyMeta will be documented in this file.
+What's new in each version of MyMeta.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [1.1.9] - 2026-12-02
+
+This release is about trust: MyMeta will not damage or lose your files, tells you clearly what it did, and is much easier to set up.
+
+### Your files are safe
+
+- **No more missing audio, subtitle or font tracks.** In rare cases MyMeta used a slower backup method that could quietly drop extra audio tracks, subtitles and fonts from MKV files (#13, #15, #17). That's fixed: every track is kept, and MyMeta now checks each finished file before it replaces the original. If anything looks wrong, your original stays exactly as it was.
+- **Renaming never overwrites a file.** If a name is already taken — by another file in the folder or by two of your files ending up with the same name — MyMeta saves it as "Name (2)" instead of replacing anything.
+- **One problem file no longer stops the batch.** A file that's open in a media player, or one without a match yet, is skipped with a clear note while the rest are processed.
+- **Undo works after restarting MyMeta.** The last batch of renames can be undone even after closing the app.
+- **Optional backups.** Turn on *Settings › When Applying › Keep a backup copy* to save a copy of each file before it's changed.
+- **Settings can't get corrupted** by a crash, so you won't lose your API keys.
+
+### Better information in your files
+
+- **MP4 files now get all genres, the cast and the directors** — not just the first genre (#18).
+- PNG and WebP covers are stored with the right type, and titles no longer show stray backslashes (e.g. "Pilot\: Part 1").
+
+### Clearer feedback
+
+- **Every file shows what happened** after Apply, for example "Renamed · Info and cover saved", "Name already taken — saved as … (2)" or "Not changed — the file is open in another program".
+- **When something fails, a message at the bottom of the window takes you straight to the log** (*Open log*). Technical details stay in the log (`UserData\logs\mymeta.log`) instead of cluttering the screen.
+- Apply All ends with a short summary, such as "8 applied, 1 failed".
+
+### Easier to use
+
+- **Settings are reorganised by task:** Metadata Lookup, When Applying, Tools, Help & Logs, Appearance and Updates. Cards you rarely need fold away, and every option has a short, plain explanation.
+- **Tools:** each tool shows whether it's installed and what it's for. One click installs whatever is missing. Advanced download links are tucked away.
+- **API keys:** a *Get a free key* link next to each service, and a button to show or hide the key while typing.
+- **Help & Logs:** open the log, the log folder or the data folder, or report a problem on GitHub.
+- **Renamer toolbar:** *Rename*, *Cover* and *Info* are labelled switches, and *Apply all* is a clear main button.
+- MyMeta tells you right away if it was put in a folder it can't write to (such as `C:\Program Files`).
+
+### Under the hood
+
+- File handling was rebuilt as a small, well-tested core and checked with automated tests that run the real FFmpeg, MKVToolNix and AtomicParsley on sample videos. See [ARCHITECTURE.md](ARCHITECTURE.md).
+- Faster MKV editing: harmless warnings from MKVToolNix no longer trigger the slow backup method.
+- Hung tools are stopped automatically instead of freezing the app.
 
 ## [1.1.8] - 2026-05-23
 
 ### Added
 
-- **Update flow is now OS-aware via `UpdateInstaller`.** Windows uses the full self-install path (download → verify SHA256 → robocopy → relaunch). Linux and macOS use the new `RedirectInstaller`, which surfaces "Open Download Page" in the Update Available dialog and lets the user install manually from GitHub. Same check-for-update logic on every platform; only the install action differs. This avoids the cross-distro packaging mess (AppImage / Flatpak / .deb / .rpm / Homebrew / .app code-signing) while keeping the in-app update affordance.
-- **Pre-flight writability check.** Before staging an update we probe the app folder by writing and deleting a tiny marker file. If MyMeta was installed under `C:\Program Files\` (or any other read-only location), the user gets a specific "move to a writable location" message instead of a half-finished install. Failure happens *before* any download.
-- **SHA256 verification** — When a release ships a `SHA256SUMS` (or per-archive `*.sha256`) asset, the downloaded archive's digest is checked before extraction. Mismatch aborts the install with a clear UI message. When no sums asset is present, the download proceeds and a warning is logged.
-- **Failed-install detection** — On launch, `UpdateService.checkPendingUpdateState()` reconciles disk state against the running version. If a `pending.json` was left behind but the version didn't change, the Settings → Updates card shows a red "Last update didn't complete" banner with a "View log" button that displays `update_mymeta.log` (the script's own diagnostic output). If the version *did* change, a one-shot "Updated to vX.Y.Z" toast is surfaced on the next frame.
-- **"Skip this version"** — The Update Available dialog now has three actions: Skip / Later / Update Now. Skipping persists the version in `settings.json` (`skipped_update_version`) so the banner doesn't reappear until a strictly newer release ships.
-- **`UpdateCheckResult` separates "no update" from "couldn't check"** — Rate-limit (HTTP 403), connection errors, and other failures previously surfaced as "You are running the latest version." They now show a specific error snackbar so the user knows the check itself failed.
+- **Safer updates.** Downloads are verified before installing, MyMeta checks it can write to its folder before starting, and a failed update is reported with a link to its log.
+- **"Skip this version"** in the update dialog.
+- If checking for updates fails (no internet, GitHub limit), MyMeta now says so instead of claiming you're up to date.
+- Linux and macOS builds show an "Open download page" button instead of updating themselves.
 
 ### Changed
 
-- **Windows updater — no visible windows.** Three layers ensure the installer runs invisibly:
-  1. `cmd.exe` is spawned with `ProcessStartMode.detached`, which sets `CREATE_NO_WINDOW` — cmd can't allocate a console.
-  2. `start "" /b` keeps the child in the (non-existent) console and sets `CREATE_BREAKAWAY_FROM_JOB` so the script survives our `exit(0)` even when MyMeta runs inside VS Code or Explorer's Job Object.
-  3. PowerShell is invoked with `-WindowStyle Hidden -NonInteractive -NoProfile -ExecutionPolicy Bypass`, plus `-File` instead of `-EncodedCommand` (no more 32 KB length limit, no UTF-16LE/base64 dance).
-- **Windows updater — fails noisily, not silently.** `$ErrorActionPreference = 'Stop'` and a top-level `try { … } catch { … }` mean any unexpected error lands in `update_mymeta.log` with a stack trace, which the failed-install banner exposes via "View log".
-- **Update flow robustness:**
-  - Process wait is PID-targeted (`Wait-Process -Id $pid`). The previous Windows script polled by process *name*, which would false-positive against any lingering same-name process from a previous crash.
-  - Download has one automatic retry on transient network errors before giving up. Most update-time failures are flaky wifi.
-  - Archive extraction dispatches by file extension (`.zip` → `ZipDecoder`, `.tar.gz`/`.tgz` → `GZipDecoder` + `TarDecoder`) so the same code path handles all three platforms' release assets.
-  - GitHub asset matcher is now platform-aware and graceful: it picks the asset whose name contains the platform key (`windows` / `linux` / `macos`) and the right extension; if no match exists for the current OS, the user gets a specific error instead of a thrown exception.
-  - GitHub API calls now send a `User-Agent: MyMeta-Updater` header (GitHub asks for one and may rate-limit harder without it).
-- **Update Available dialog:** release notes panel grew from `maxHeight: 300` to a 500×360 SizedBox so longer changelogs are easier to read without nested scrolling.
-
-### Code Cleanup
-
-- **Code Cleanup** — Codebase-wide pass to consolidate duplication and unify styling without changing behaviour:
-  - **One `ToolResolver` for every external CLI tool** — six near-duplicate implementations of "find ffmpeg / ffprobe / mkvpropedit / AtomicParsley" (in `CoreBackend`, `ImageUtils`, `CoverExtractor`, `ToolDownloaderService`, twice in `SettingsService`) collapsed into a single `lib/services/tool_resolver.dart`. Resolution order is now uniform — UserData → custom-configured folder → bundled → PATH — with per-tool session caching. Setting a new tool path or downloading a tool invalidates the cache automatically. Net: ~200 lines removed.
-  - **ffprobe resolution no longer string-replaces `ffmpeg.exe` → `ffprobe.exe`** — that approach broke down on case-sensitive paths and on platforms without an `.exe` extension. It now goes through the same `ToolResolver`, which derives the correct executable name from `Platform.isWindows`. Side-effect: opens the door to building for Linux / macOS.
-  - **Single cover-prep helper in `FileStateService`** — the priority chain (in-memory bytes → cached resized poster → HTTP download → local file) was duplicated between `renameFiles` and `renameSingleFile` (~80 lines each). Extracted to a private `_prepareCoverPath`.
-  - **`AccentColorPicker.nameOf`** — the eight accent-color names lived in two places (the picker's `ColorOption` list and `SettingsPage._getColorName`). `nameOf` is now derived from the picker's list; adding a colour only requires updating one place.
-  - Tool subdirectory mapping (ffmpeg / mkvtoolnix / atomicparsley) now resolves through the shared `ToolConfig.getSubdirectory` everywhere instead of repeated switch statements in `SettingsService` and `ToolDownloaderService`.
-  - `SettingsService._tryAutoFixInvalidPath` and `_tryAutoFixPath` collapsed onto shared `_findToolInUserData` + `_applyFoundToolPath` helpers (~110 lines removed). `validateAndFixToolPaths` flattened from nested branches into a linear loop with a `_clearToolPath` helper.
-  - Filename sanitisation, supported video extensions, "any API key configured?" and minimum image size are now read from the shared constants in `app_constants.dart` instead of being redefined in `FileStateService` and `PosterCacheService`.
-  - Cover and poster downloads route through `ApiClient.getImageBytes` (with its existing timeout + size validation) instead of raw `http.get`.
-  - Deprecated `Color.value` replaced with `Color.toARGB32()` in the settings page and accent picker (matches what `SettingsService` already saves).
-- **Diagnostic Visibility** — Four `catch (e)` blocks in `CoverExtractor` that previously swallowed FFmpeg / AtomicParsley failures silently now `debugPrint` the error. Helps trace "no cover extracted" reports without changing behaviour for end users.
-- **Snackbar Consistency** — All four snackbar variants (success / info / warning / error) now share one builder and look like a single family: floating, rounded, bordered surface — only the icon and accent colour differ. Warning and error previously used coloured backgrounds with white text, which clashed with the surface-styled success/info. Warning uses the themed warning colour; error uses the themed danger colour.
-- **Header Shadow Reuse** — Tab bar in `HomePage` now uses the existing `AppTheme.lightHeaderShadow` instead of an inline duplicate `BoxShadow`.
-
-### Fixed
-
-- **Inconsistent Snackbar Styling** — Three call sites (settings page PayPal launch failure, update check "up to date" message, update launch failure) used the raw `ScaffoldMessenger.showSnackBar` with default styling; replaced with `SnackbarHelper` so every snackbar in the app now matches.
-
-### Removed
-
-- Dead code: `_cleanTitle` no-op in `FilenameParser`, empty `updateRecordMetadata` in `FileStateService`, duplicated `if (totalBytes > 0) … else …` branches in `ToolDownloaderService`, and the now-unused `_downloadFileBytes` in `PosterCacheService`.
+- Updates install silently in the background — no flashing console windows — and retry once on a flaky connection.
+- Larger release-notes area in the update dialog.
+- All messages at the bottom of the window share one consistent style.
+- Large internal clean-up: one place now finds FFmpeg, MKVToolNix and AtomicParsley, and a lot of duplicated code was removed.
 
 ## [1.1.7] - 2026-05-14
 

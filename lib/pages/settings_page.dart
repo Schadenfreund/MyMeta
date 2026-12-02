@@ -1,15 +1,25 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
-import '../services/settings_service.dart';
-import '../widgets/accent_color_picker.dart';
-import '../widgets/about_card.dart';
-import '../widgets/tool_paths_card.dart';
-import '../widgets/app_card.dart';
-import '../widgets/update_check_card.dart';
-import '../theme/app_theme.dart';
-import '../utils/snackbar_helper.dart';
 
+import '../core/app_paths.dart';
+import '../services/settings_service.dart';
+import '../theme/app_theme.dart';
+import '../utils/log_access.dart';
+import '../utils/snackbar_helper.dart';
+import '../widgets/about_card.dart';
+import '../widgets/accent_color_picker.dart';
+import '../widgets/app_card.dart';
+import '../widgets/tool_paths_card.dart';
+import '../widgets/update_check_card.dart';
+
+/// Settings, grouped by what the user is trying to do:
+///   1. Metadata lookup  — API keys (needed to search)
+///   2. When applying     — how files are changed
+///   3. Tools             — FFmpeg / MKVToolNix / AtomicParsley
+///   4. Help & logs       — troubleshooting
+///   5. Appearance        — theme and colour (collapsed)
+///   6. Updates, About
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
 
@@ -21,30 +31,16 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
-    // Refresh tool status when page opens
     WidgetsBinding.instance.addPostFrameCallback((_) {
       context.read<SettingsService>().checkToolAvailability();
     });
   }
 
-  Future<void> _openPayPal(BuildContext context) async {
-    final Uri url = Uri.parse('https://www.paypal.com/paypalme/ivburic');
-    try {
-      await launchUrl(url, mode: LaunchMode.externalApplication);
-    } catch (e) {
-      if (context.mounted) {
-        SnackbarHelper.showError(
-          context,
-          'Could not open PayPal. Visit: paypal.me/ivburic',
-        );
-      }
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
-    final settings = context.watch<SettingsService>();
+    final s = context.watch<SettingsService>();
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    const gap = SizedBox(height: AppSpacing.md);
 
     return Scaffold(
       backgroundColor:
@@ -57,218 +53,21 @@ class _SettingsPageState extends State<SettingsPage> {
           bottom: AppSpacing.lg,
         ),
         children: [
-          AppCard(
-            title: 'Appearance',
-            icon: Icons.palette_outlined,
-            description: 'Personalize your interface',
-            accentColor: settings.accentColor,
-            children: [
-              // Current Color Display
-              Row(
-                children: [
-                  // Color Preview Circle
-                  Container(
-                    width: 48,
-                    height: 48,
-                    decoration: BoxDecoration(
-                      color: settings.accentColor,
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: isDark
-                            ? AppColors.darkBorder
-                            : AppColors.lightBorder,
-                        width: 2,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: settings.accentColor.withOpacity(0.3),
-                          blurRadius: 8,
-                          spreadRadius: 1,
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 16),
-                  // Color Name and Hex
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          AccentColorPicker.nameOf(settings.accentColor),
-                          style:
-                              Theme.of(context).textTheme.titleMedium?.copyWith(
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '#${settings.accentColor.toARGB32().toRadixString(16).substring(2).toUpperCase()}',
-                          style:
-                              Theme.of(context).textTheme.bodySmall?.copyWith(
-                                    color: isDark
-                                        ? AppColors.darkTextSecondary
-                                        : AppColors.lightTextSecondary,
-                                    fontFamily: 'monospace',
-                                    fontSize: 12,
-                                  ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 20),
-
-              // Color Picker
-              const AccentColorPicker(),
-            ],
-          ),
-
-          const SizedBox(height: AppSpacing.md),
-
-          // Metadata Source Card
-          AppCard(
-            title: 'Metadata Source',
-            icon: Icons.cloud_outlined,
-            description: 'Choose where to fetch metadata from',
-            accentColor: settings.accentColor,
-            children: [
-              AppLabeledInput(
-                label: 'TMDB API Key',
-                description: 'Get your key from themoviedb.org',
-                input: _ApiKeyInput(
-                  value: settings.tmdbApiKey,
-                  onChanged: settings.setTmdbApiKey,
-                ),
-              ),
-              const SizedBox(height: AppSpacing.md),
-              AppLabeledInput(
-                label: 'OMDb API Key',
-                description: 'Get your key from omdbapi.com',
-                input: _ApiKeyInput(
-                  value: settings.omdbApiKey,
-                  onChanged: settings.setOmdbApiKey,
-                ),
-              ),
-              const SizedBox(height: AppSpacing.md),
-              AppLabeledInput(
-                label: 'AniDB Client ID',
-                description: 'Register your client at wiki.anidb.net/API',
-                input: _ApiKeyInput(
-                  value: settings.anidbClientId,
-                  onChanged: settings.setAnidbClientId,
-                ),
-              ),
-              const SizedBox(height: AppSpacing.md),
-              AppSettingRow(
-                title: 'Season Poster',
-                description: 'Use season-specific poster for TV episodes (TMDB only). Falls back to show poster if unavailable.',
-                control: Switch(
-                  value: settings.useSeasonPoster,
-                  onChanged: settings.setUseSeasonPoster,
-                  activeColor: settings.accentColor,
-                ),
-              ),
-              const SizedBox(height: AppSpacing.md),
-              AppSettingRow(
-                title: 'Remove All Covers Before Embed',
-                description: 'MKV only. When enabled, all image attachments (any name, image/jpeg or image/png) are removed before the new cover is added. When disabled, only attachments whose filename contains "cover" are removed. Has no effect when "Update Cover" is turned off.',
-                control: Switch(
-                  value: settings.removeAllCoversBeforeEmbed,
-                  onChanged: settings.setRemoveAllCoversBeforeEmbed,
-                  activeColor: settings.accentColor,
-                ),
-              ),
-            ],
-          ),
-
-          const SizedBox(height: AppSpacing.md),
-
-          // Tool Paths Card (Collapsible)
-          ToolPathsCard(
-            ffmpegPath: settings.ffmpegPath,
-            mkvpropeditPath: settings.mkvpropeditPath,
-            atomicparsleyPath: settings.atomicparsleyPath,
-            onFFmpegPathChanged: settings.setFFmpegPath,
-            onMkvpropeditPathChanged: settings.setMkvpropeditPath,
-            onAtomicparsleyPathChanged: settings.setAtomicParsleyPath,
-            ffmpegAvailable: settings.isFFmpegAvailable,
-            mkvpropeditAvailable: settings.isMkvpropeditAvailable,
-            atomicparsleyAvailable: settings.isAtomicParsleyAvailable,
-            checkingTools: settings.isCheckingTools,
-            onRefresh: settings.checkToolAvailability,
-          ),
-
-          const SizedBox(height: AppSpacing.md),
-
-          // Update Check Card
+          _LookupCard(settings: s),
+          gap,
+          _ApplyingCard(settings: s),
+          gap,
+          const ToolPathsCard(),
+          gap,
+          _HelpCard(settings: s),
+          gap,
+          _AppearanceCard(settings: s),
+          gap,
           const UpdateCheckCard(),
-
-          const SizedBox(height: AppSpacing.md),
-
-          // About Card
+          gap,
           const AboutCard(),
-
           const SizedBox(height: AppSpacing.lg),
-
-          // Made with ❤️ message and Support button
-          Center(
-            child: Column(
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      'Made with ',
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color: isDark
-                                ? AppColors.darkTextPrimary
-                                : AppColors.lightTextPrimary,
-                          ),
-                    ),
-                    Icon(
-                      Icons.favorite,
-                      size: 16,
-                      color: settings.accentColor,
-                    ),
-                    Text(
-                      ' for you to enjoy. Please consider supporting the development.',
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color: isDark
-                                ? AppColors.darkTextPrimary
-                                : AppColors.lightTextPrimary,
-                          ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: AppSpacing.md),
-                ElevatedButton(
-                  onPressed: () => _openPayPal(context),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: settings.accentColor,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 12,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    elevation: 2,
-                  ),
-                  child: const Text(
-                    'Support',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-
+          _SupportFooter(accent: s.accentColor),
           const SizedBox(height: AppSpacing.xl),
         ],
       ),
@@ -276,34 +75,306 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 }
 
-class _ApiKeyInput extends StatefulWidget {
-  final String value;
-  final Function(String) onChanged;
+// -----------------------------------------------------------------------------
 
-  const _ApiKeyInput({
+class _LookupCard extends StatelessWidget {
+  final SettingsService settings;
+  const _LookupCard({required this.settings});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = settings;
+    final configured = [
+      if (s.tmdbApiKey.isNotEmpty) 'TMDB',
+      if (s.omdbApiKey.isNotEmpty) 'OMDb',
+      if (s.anidbClientId.isNotEmpty) 'AniDB',
+    ];
+    return AppCard(
+      title: 'Metadata Lookup',
+      icon: Icons.travel_explore,
+      description: 'Where MyMeta looks up titles, posters and details',
+      accentColor: s.accentColor,
+      collapsible: true,
+      initiallyExpanded: configured.isEmpty,
+      status: AppStatusChip(
+        label: configured.isEmpty ? 'Add a key' : 'Ready',
+        ok: configured.isNotEmpty,
+      ),
+      summary: configured.isEmpty
+          ? 'No service set up yet.'
+          : 'Using ${configured.join(', ')}.',
+      children: [
+        Text(
+          'These services are free but need a personal key. One is enough — '
+          'TMDB is recommended for movies and TV shows.',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        const SizedBox(height: AppSpacing.md),
+        AppLabeledInput(
+          label: 'TMDB',
+          description: 'The Movie Database — movies and TV shows (recommended)',
+          trailing: _KeyLink(
+              url: 'https://www.themoviedb.org/settings/api', accent: s.accentColor),
+          input: _SecretInput(value: s.tmdbApiKey, onChanged: s.setTmdbApiKey),
+        ),
+        const SizedBox(height: AppSpacing.md),
+        AppLabeledInput(
+          label: 'OMDb',
+          description: 'IMDb-based data — a good second source',
+          trailing: _KeyLink(
+              url: 'https://www.omdbapi.com/apikey.aspx', accent: s.accentColor),
+          input: _SecretInput(value: s.omdbApiKey, onChanged: s.setOmdbApiKey),
+        ),
+        const SizedBox(height: AppSpacing.md),
+        AppLabeledInput(
+          label: 'AniDB',
+          description: 'Anime. Needs a registered client name, not a key',
+          trailing: _KeyLink(
+              url: 'https://wiki.anidb.net/API', accent: s.accentColor),
+          input: _SecretInput(
+              value: s.anidbClientId,
+              onChanged: s.setAnidbClientId,
+              hint: 'Client name'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ApplyingCard extends StatelessWidget {
+  final SettingsService settings;
+  const _ApplyingCard({required this.settings});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = settings;
+    return AppCard(
+      title: 'When Applying',
+      icon: Icons.tune,
+      description: 'How MyMeta changes your files when you press Apply',
+      accentColor: s.accentColor,
+      children: [
+        AppSettingRow(
+          title: 'Season posters',
+          description:
+              'Use the poster of each season for TV episodes instead of the '
+              'show poster, when TMDB has one.',
+          control: Switch(
+              value: s.useSeasonPoster,
+              onChanged: s.setUseSeasonPoster,
+              activeColor: s.accentColor),
+        ),
+        const AppCardDivider(),
+        AppSettingRow(
+          title: 'Replace all pictures in MKV files',
+          description:
+              'Off: only a previous cover is replaced. On: every picture '
+              'attached to the file is removed first. Fonts and subtitles '
+              'are never touched.',
+          control: Switch(
+              value: s.removeAllCoversBeforeEmbed,
+              onChanged: s.setRemoveAllCoversBeforeEmbed,
+              activeColor: s.accentColor),
+        ),
+        const AppCardDivider(),
+        AppSettingRow(
+          title: 'Keep a backup copy',
+          description:
+              'Save a copy of each file in the Backups folder before changing '
+              'it. Uses extra disk space. MyMeta already checks every file '
+              'before saving, so this is an extra safety net.',
+          control: Switch(
+              value: s.keepBackupBeforeModify,
+              onChanged: s.setKeepBackupBeforeModify,
+              activeColor: s.accentColor),
+        ),
+      ],
+    );
+  }
+}
+
+class _HelpCard extends StatelessWidget {
+  final SettingsService settings;
+  const _HelpCard({required this.settings});
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = settings.accentColor;
+    return AppCard(
+      title: 'Help & Logs',
+      icon: Icons.support_outlined,
+      description: 'When something doesn\'t work as expected',
+      accentColor: accent,
+      children: [
+        AppSettingRow(
+          title: 'Log',
+          description:
+              'A record of every rename and every change to your files, '
+              'including technical details. Attach it when reporting a problem.',
+          control: Row(mainAxisSize: MainAxisSize.min, children: [
+            TextButton(
+                onPressed: () => LogAccess.openLogFolder(context),
+                style: TextButton.styleFrom(foregroundColor: accent),
+                child: const Text('Open folder')),
+            const SizedBox(width: AppSpacing.xs),
+            FilledButton.icon(
+              onPressed: () => LogAccess.openLog(context),
+              icon: const Icon(Icons.description_outlined, size: 18),
+              label: const Text('Open log'),
+              style: FilledButton.styleFrom(backgroundColor: accent),
+            ),
+          ]),
+        ),
+        const AppCardDivider(),
+        AppSettingRow(
+          title: 'Report a problem',
+          description: 'Open an issue on GitHub. Describe what you did and attach the log.',
+          control: OutlinedButton.icon(
+            onPressed: () => LogAccess.reportProblem(context),
+            icon: const Icon(Icons.open_in_new, size: 16),
+            label: const Text('GitHub issues'),
+          ),
+        ),
+        const AppCardDivider(),
+        AppSettingRow(
+          title: 'Data folder',
+          description:
+              'Settings, tools, backups and logs live in the UserData folder '
+              'next to MyMeta.exe. Copy it to keep your settings.',
+          control: OutlinedButton.icon(
+            onPressed: () async {
+              final dir = AppPaths.ensure(AppPaths.userData);
+              if (!await launchUrl(Uri.file(dir)) && context.mounted) {
+                SnackbarHelper.showError(context, 'Could not open $dir');
+              }
+            },
+            icon: const Icon(Icons.folder_open, size: 16),
+            label: const Text('Open'),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _AppearanceCard extends StatelessWidget {
+  final SettingsService settings;
+  const _AppearanceCard({required this.settings});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = settings;
+    final dark = s.themeMode == ThemeMode.dark;
+    return AppCard(
+      title: 'Appearance',
+      icon: Icons.palette_outlined,
+      description: 'Theme and accent colour',
+      accentColor: s.accentColor,
+      collapsible: true,
+      initiallyExpanded: false,
+      summary: '${dark ? 'Dark' : 'Light'} theme · ${AccentColorPicker.nameOf(s.accentColor)}',
+      children: [
+        AppSettingRow(
+          title: 'Theme',
+          description: 'Also available from the moon/sun button in the title bar.',
+          control: SegmentedButton<ThemeMode>(
+            segments: const [
+              ButtonSegment(value: ThemeMode.light, label: Text('Light'), icon: Icon(Icons.light_mode_outlined)),
+              ButtonSegment(value: ThemeMode.dark, label: Text('Dark'), icon: Icon(Icons.dark_mode_outlined)),
+            ],
+            selected: {dark ? ThemeMode.dark : ThemeMode.light},
+            onSelectionChanged: (v) => s.setThemeMode(v.first),
+          ),
+        ),
+        const AppCardDivider(),
+        Text('Accent colour',
+            style: Theme.of(context)
+                .textTheme
+                .titleMedium
+                ?.copyWith(fontWeight: FontWeight.w600)),
+        const SizedBox(height: AppSpacing.sm),
+        const AccentColorPicker(),
+      ],
+    );
+  }
+}
+
+class _SupportFooter extends StatelessWidget {
+  final Color accent;
+  const _SupportFooter({required this.accent});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Column(
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('Made with '),
+              Icon(Icons.favorite, size: 16, color: accent),
+              const Text(' — if MyMeta saves you time, consider supporting it.'),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.md),
+          FilledButton(
+            onPressed: () async {
+              final ok = await launchUrl(
+                  Uri.parse('https://www.paypal.com/paypalme/ivburic'),
+                  mode: LaunchMode.externalApplication);
+              if (!ok && context.mounted) {
+                SnackbarHelper.showError(
+                    context, 'Could not open PayPal. Visit paypal.me/ivburic');
+              }
+            },
+            style: FilledButton.styleFrom(backgroundColor: accent),
+            child: const Text('Support'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _KeyLink extends StatelessWidget {
+  final String url;
+  final Color accent;
+  const _KeyLink({required this.url, required this.accent});
+
+  @override
+  Widget build(BuildContext context) => TextButton.icon(
+        onPressed: () =>
+            launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication),
+        icon: const Icon(Icons.open_in_new, size: 14),
+        label: const Text('Get a free key'),
+        style: TextButton.styleFrom(foregroundColor: accent),
+      );
+}
+
+class _SecretInput extends StatefulWidget {
+  final String value;
+  final Future<void> Function(String) onChanged;
+  final String hint;
+
+  const _SecretInput({
     required this.value,
     required this.onChanged,
+    this.hint = 'Paste your key',
   });
 
   @override
-  State<_ApiKeyInput> createState() => _ApiKeyInputState();
+  State<_SecretInput> createState() => _SecretInputState();
 }
 
-class _ApiKeyInputState extends State<_ApiKeyInput> {
-  late TextEditingController _controller;
+class _SecretInputState extends State<_SecretInput> {
+  late final TextEditingController _controller =
+      TextEditingController(text: widget.value);
+  bool _visible = false;
 
   @override
-  void initState() {
-    super.initState();
-    _controller = TextEditingController(text: widget.value);
-  }
-
-  @override
-  void didUpdateWidget(_ApiKeyInput oldWidget) {
+  void didUpdateWidget(_SecretInput oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.value != _controller.text) {
-      _controller.text = widget.value;
-    }
+    if (widget.value != _controller.text) _controller.text = widget.value;
   }
 
   @override
@@ -316,12 +387,17 @@ class _ApiKeyInputState extends State<_ApiKeyInput> {
   Widget build(BuildContext context) {
     return TextField(
       controller: _controller,
-      decoration: const InputDecoration(
-        hintText: 'Enter API key',
-        isDense: true,
-      ),
+      obscureText: !_visible,
       onChanged: widget.onChanged,
-      obscureText: true,
+      decoration: InputDecoration(
+        hintText: widget.hint,
+        isDense: true,
+        suffixIcon: IconButton(
+          tooltip: _visible ? 'Hide' : 'Show',
+          icon: Icon(_visible ? Icons.visibility_off : Icons.visibility, size: 18),
+          onPressed: () => setState(() => _visible = !_visible),
+        ),
+      ),
     );
   }
 }
