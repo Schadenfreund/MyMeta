@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import '../constants/app_constants.dart';
 import '../utils/http_client.dart';
+import '../core/app_paths.dart';
 import '../utils/image_utils.dart';
 
 /// Manages poster caching and resizing for efficient batch operations
@@ -169,9 +170,7 @@ class PosterCacheService {
   /// Get or create cache directory
   static Future<Directory?> _getCacheDir() async {
     try {
-      final exePath = Platform.resolvedExecutable;
-      final exeDir = p.dirname(exePath);
-      final userDataDir = p.join(exeDir, 'UserData', _cacheSubdir);
+      final userDataDir = p.join(AppPaths.userData, _cacheSubdir);
       final dir = Directory(userDataDir);
 
       if (!dir.existsSync()) {

@@ -27,7 +27,7 @@ function Get-ReleaseSourceFiles([string]$ProjectRoot) {
     # Follow MyPay's allowlist approach. Include working changes within project
     # sources and known build files, without copying the whole checkout.
     $rootFiles = @(
-        'pubspec.yaml', 'pubspec.lock', 'analysis_options.yaml', '.metadata',
+        'pubspec.yaml', 'pubspec.lock', 'analysis_options.yaml', 'dart_test.yaml', '.metadata',
         '.gitignore', '.markdownlint.json', 'LICENSE', 'LICENSE.md', 'README.md',
         'CHANGELOG.md', 'ARCHITECTURE.md', 'TODO.md', 'QUICK_START.md',
         'CROSS_PLATFORM_GUIDE.md', 'GETTING_STARTED.md', 'GITHUB_RELEASE_GUIDE.md',

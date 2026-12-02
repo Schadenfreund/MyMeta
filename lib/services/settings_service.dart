@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import '../core/app_paths.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import '../constants/app_constants.dart';
@@ -20,6 +21,7 @@ class SettingsService with ChangeNotifier {
   bool _doCover = true;                   // Remove old cover and embed new one from TMDB
   bool _doEmbedFields = true;             // Write metadata fields (description, genre, actors, etc.)
   bool _removeAllCoversBeforeEmbed = false; // Remove ALL image attachments before embedding (vs. only "cover*" filenames)
+  bool _keepBackupBeforeModify = false;   // Copy each file to UserData/Backups before changing it
   String _tmdbApiKey = "";
   String _omdbApiKey = "";
   String _anidbClientId = "";
@@ -63,6 +65,7 @@ class SettingsService with ChangeNotifier {
   bool get doCover => _doCover;
   bool get doEmbedFields => _doEmbedFields;
   bool get removeAllCoversBeforeEmbed => _removeAllCoversBeforeEmbed;
+  bool get keepBackupBeforeModify => _keepBackupBeforeModify;
   String get tmdbApiKey => _tmdbApiKey;
   String get omdbApiKey => _omdbApiKey;
   String get anidbClientId => _anidbClientId;
@@ -102,17 +105,7 @@ class SettingsService with ChangeNotifier {
 
   /// Get the portable UserData folder path (next to executable)
   Future<String> _getUserDataPath() async {
-    final exePath = Platform.resolvedExecutable;
-    final exeDir = p.dirname(exePath);
-    final userDataDir = p.join(exeDir, 'UserData');
-
-    // Create directory if it doesn't exist
-    final dir = Directory(userDataDir);
-    if (!dir.existsSync()) {
-      dir.createSync(recursive: true);
-    }
-
-    return userDataDir;
+    return AppPaths.ensure(AppPaths.userData);
   }
 
   /// Get the settings file path
@@ -162,6 +155,7 @@ class SettingsService with ChangeNotifier {
       _doCover = data['do_cover'] as bool? ?? true;
       _doEmbedFields = data['do_embed_fields'] as bool? ?? true;
       _removeAllCoversBeforeEmbed = data['remove_all_covers_before_embed'] as bool? ?? false;
+      _keepBackupBeforeModify = data['keep_backup_before_modify'] as bool? ?? false;
 
       // API Keys
       _tmdbApiKey = data['tmdb_api_key'] ?? "";
@@ -200,6 +194,14 @@ class SettingsService with ChangeNotifier {
       debugPrint('✅ Settings loaded from UserData folder');
     } catch (e) {
       debugPrint('⚠️  Error loading settings: $e');
+      // Keep the unreadable file so the next save can't silently destroy the
+      // user's API keys and tool paths.
+      try {
+        final f = await _getSettingsFile();
+        if (f.existsSync()) {
+          f.copySync('${f.path}.corrupt-${DateTime.now().millisecondsSinceEpoch}');
+        }
+      } catch (_) {}
       notifyListeners();
     }
   }
@@ -347,7 +349,15 @@ class SettingsService with ChangeNotifier {
     return _applyFoundToolPath(toolName, foundPath);
   }
 
-  Future<void> _saveSettings() async {
+  /// Saves are chained so two quick setting changes can't interleave writes.
+  Future<void> _saveChain = Future.value();
+
+  Future<void> _saveSettings() {
+    _saveChain = _saveChain.then((_) => _writeSettings());
+    return _saveChain;
+  }
+
+  Future<void> _writeSettings() async {
     try {
       final settingsFile = await _getSettingsFile();
 
@@ -364,6 +374,7 @@ class SettingsService with ChangeNotifier {
         'do_cover': _doCover,
         'do_embed_fields': _doEmbedFields,
         'remove_all_covers_before_embed': _removeAllCoversBeforeEmbed,
+        'keep_backup_before_modify': _keepBackupBeforeModify,
         'tmdb_api_key': _tmdbApiKey,
         'omdb_api_key': _omdbApiKey,
         'anidb_client_id': _anidbClientId,
@@ -384,7 +395,11 @@ class SettingsService with ChangeNotifier {
 
       const jsonEncoder = JsonEncoder.withIndent('  ');
       final jsonString = jsonEncoder.convert(data);
-      await settingsFile.writeAsString(jsonString);
+      // Write to a temp file and rename it over the old one, so a crash or
+      // power loss mid-write never leaves a truncated settings.json.
+      final tmp = File('${settingsFile.path}.tmp');
+      await tmp.writeAsString(jsonString, flush: true);
+      await tmp.rename(settingsFile.path);
 
       debugPrint('💾 Settings saved to UserData folder');
     } catch (e) {
@@ -444,6 +459,12 @@ class SettingsService with ChangeNotifier {
 
   Future<void> setDoEmbedFields(bool value) async {
     _doEmbedFields = value;
+    await _saveSettings();
+    notifyListeners();
+  }
+
+  Future<void> setKeepBackupBeforeModify(bool value) async {
+    _keepBackupBeforeModify = value;
     await _saveSettings();
     notifyListeners();
   }
@@ -514,6 +535,7 @@ class SettingsService with ChangeNotifier {
   Future<void> setMkvpropeditPath(String path) async {
     _mkvpropeditPath = path;
     ToolResolver.invalidate('mkvpropedit');
+    ToolResolver.invalidate('mkvmerge');
     await _saveSettings();
     await checkToolAvailability();
     notifyListeners();

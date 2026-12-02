@@ -70,6 +70,7 @@ class ToolConfig {
     'ffmpeg': 'ffmpeg',
     'ffprobe': 'ffmpeg',
     'mkvpropedit': 'mkvtoolnix',
+    'mkvmerge': 'mkvtoolnix',
     'atomicparsley': 'atomicparsley',
   };
 

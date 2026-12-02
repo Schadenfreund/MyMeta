@@ -20,40 +20,37 @@ $FlutterExecutable = if (-not $SkipBuild) { 'flutter' }
 $release = New-WindowsReleasePackage -ProjectRoot $PSScriptRoot -AppName 'MyMeta' -ExeName 'MyMeta.exe' `
     -BuildSource $BuildSource -FlutterExecutable $FlutterExecutable -PreparePackage {
     param($OutputPath)
-    # Create UserData structure
+    # Create UserData structure. Folder names must match ToolConfig in
+    # lib/constants/app_constants.dart - that is where MyMeta looks.
     Write-Host "  - Creating UserData structure..." -ForegroundColor Gray
     New-Item -ItemType Directory -Force -Path "$OutputPath\UserData\tools\ffmpeg" | Out-Null
-    New-Item -ItemType Directory -Force -Path "$OutputPath\UserData\tools\mkvpropedit" | Out-Null
-    New-Item -ItemType Directory -Force -Path "$OutputPath\UserData\tools\AtomicParsley" | Out-Null
+    New-Item -ItemType Directory -Force -Path "$OutputPath\UserData\tools\mkvtoolnix" | Out-Null
+    New-Item -ItemType Directory -Force -Path "$OutputPath\UserData\tools\atomicparsley" | Out-Null
 
     # Create UserData README
     @"
 # UserData Folder
 
-This folder contains your personal settings and tool configurations.
+MyMeta is portable: everything it stores lives in this folder, next to
+MyMeta.exe. It is preserved when MyMeta updates itself.
 
-## What's Stored Here:
-- settings.db      → Your app configuration (API keys, preferences, statistics)
-- tools/           → External tools (FFmpeg, mkvpropedit, AtomicParsley)
-  - ffmpeg/
-  - mkvpropedit/
-  - AtomicParsley/
+## What's Stored Here
+- settings.json        Your configuration (API keys, preferences, statistics)
+- rename_journal.json  The last rename batch, used by Undo (also after restart)
+- tools/               External tools downloaded via Settings > Setup Tools
+  - ffmpeg/            ffmpeg.exe + ffprobe.exe (required)
+  - mkvtoolnix/        mkvpropedit.exe + mkvmerge.exe (fast MKV editing)
+  - atomicparsley/     AtomicParsley.exe (fast MP4 editing)
+- logs/                mymeta.log - attach it when reporting a problem
+- Backups/             Copies made when "Keep Backup Before Modifying" is on
+- Cache/, CachedPosters/   Temporary files, safe to delete
 
-## Important Notes:
-✅ **This folder is preserved during updates!**
-   When updating MyMeta, your settings and tools remain intact.
-
-✅ **Portable Installation:**
-   UserData is stored alongside MyMeta.exe if the app can't access AppData
-
-✅ **Backup Recommended:**
-   Consider backing up this folder before major updates
-
-## Tools Setup:
-Place your external tools in the respective folders:
-- FFmpeg: Extract ffmpeg.exe, ffprobe.exe to tools/ffmpeg/bin/
-- mkvpropedit: Extract mkvpropedit.exe to tools/mkvpropedit/
-- AtomicParsley: Extract AtomicParsley.exe to tools/AtomicParsley/
+## Notes
+- Back up this folder to keep your settings and API keys.
+- MyMeta must be able to write here. Don't put the MyMeta folder in
+  C:\Program Files - use e.g. Documents or D:\Tools instead.
+- Easiest tool setup: Settings > Setup Tools. To install manually, extract
+  the executables into the folders above (a bin\ subfolder also works).
 
 For detailed instructions, see QUICK_START.md
 "@ | Out-File "$OutputPath\UserData\README.txt" -Encoding UTF8

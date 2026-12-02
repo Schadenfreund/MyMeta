@@ -3,15 +3,14 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import '../constants/app_constants.dart';
+import '../core/app_paths.dart';
 import 'tool_resolver.dart';
 
 /// Service for downloading and managing third-party tools
 class ToolDownloaderService {
   /// Get the portable tools directory in UserData
   static Future<Directory> getToolsDirectory() async {
-    final exePath = Platform.resolvedExecutable;
-    final exeDir = p.dirname(exePath);
-    final toolsDir = Directory(p.join(exeDir, 'UserData', 'tools'));
+    final toolsDir = Directory(AppPaths.tools);
 
     if (!toolsDir.existsSync()) {
       toolsDir.createSync(recursive: true);

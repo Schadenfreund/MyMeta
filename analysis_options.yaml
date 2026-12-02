@@ -27,3 +27,8 @@ analyzer:
     - "**/*.freezed.dart"
     - build/**
     - windows/**
+    - android/**
+    - ios/**
+    - web/**
+    - macos/**
+    - linux/**
