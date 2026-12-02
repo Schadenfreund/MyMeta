@@ -6,6 +6,7 @@ import '../backend/core_backend.dart';
 import '../services/settings_service.dart';
 import '../services/tmdb_service.dart';
 import '../services/omdb_service.dart';
+import '../core/app_log.dart';
 import '../services/anidb_service.dart';
 
 /// Shared provider dropdown used by all search/picker modals.
@@ -458,9 +459,11 @@ class _SearchResultsPickerModalState extends State<SearchResultsPickerModal> {
         _isSearching = false;
         if (results.isEmpty) _errorMessage = 'No results found for "$query"';
       });
-    } catch (e) {
+    } catch (e, st) {
+      AppLog.error('Cover search failed', e, st);
       setState(() {
-        _errorMessage = 'Search failed: $e';
+        _errorMessage = 'Search failed. Check your internet connection and '
+            'API key (details in the log: Settings › Help & Logs).';
         _isSearching = false;
       });
     }

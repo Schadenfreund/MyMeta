@@ -1,36 +1,66 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
-import '../backend/media_record.dart';
-import '../backend/match_result.dart';
-import '../backend/core_backend.dart';
-import '../constants/app_constants.dart';
-import '../utils/http_client.dart';
-import 'package:cross_file/cross_file.dart';
-import 'settings_service.dart';
-import 'poster_cache_service.dart';
 import 'dart:io';
+
+import 'package:cross_file/cross_file.dart';
+import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
+import '../backend/core_backend.dart';
+import '../backend/match_result.dart';
+import '../backend/media_record.dart';
+import '../constants/app_constants.dart';
+import '../core/app_log.dart';
+import '../core/app_paths.dart';
+import '../core/embed/embed_models.dart';
+import '../core/embed/metadata_embedder.dart';
+import '../core/rename/rename_executor.dart';
+import '../core/rename/rename_journal.dart';
+import '../core/rename/rename_planner.dart';
+import '../core/safe_file.dart';
+import '../utils/http_client.dart';
+import 'poster_cache_service.dart';
+import 'settings_service.dart';
+import 'tool_resolver.dart';
+
+/// Holds the file list and runs the match / apply / undo workflows.
+///
+/// `_inputFiles[i]` and `_matchResults[i]` describe the same file. While an
+/// Apply is running, removals are refused so indices stay stable.
 class FileStateService with ChangeNotifier {
   final List<MediaRecord> _inputFiles = [];
-  final List<MatchResult> _matchResults =
-      []; // aligned with _inputFiles by index (null or empty if not matched)
+  final List<MatchResult> _matchResults = [];
 
   bool _isLoading = false;
   bool _isAddingFiles = false;
-  bool _canUndo = false;
   int _applyProgress = 0;
   int _applyTotal = 0;
-  List<String> _lastRenamedOldPaths = [];
-  List<String> _lastRenamedNewNames = [];
+
+  final RenameJournal _journal;
+  late bool _canUndo = _journalHasEntries();
+
+  /// How many files are processed at the same time during Apply.
+  static const int parallelJobs = 3;
+
+  FileStateService({RenameJournal? journal})
+      : _journal = journal ?? RenameJournal();
 
   List<MediaRecord> get inputFiles => _inputFiles;
   List<MatchResult> get matchResults => _matchResults;
   bool get isLoading => _isLoading;
   bool get isAddingFiles => _isAddingFiles;
+
+  /// True when the last rename batch can be undone (persists across restarts).
   bool get canUndo => _canUndo;
   int get applyProgress => _applyProgress;
   int get applyTotal => _applyTotal;
+
+  bool _journalHasEntries() {
+    try {
+      return _journal.hasEntries;
+    } catch (_) {
+      return false;
+    }
+  }
 
   /// Sanitize filename by removing/replacing invalid Windows characters.
   /// Colons become " - " (preserves readability for titles like "Show: Subtitle").
@@ -43,53 +73,53 @@ class FileStateService with ChangeNotifier {
   }
 
   /// Prepare a cover image for embedding by walking the priority chain:
-  ///   1. In-memory `coverBytes` already on the [MatchResult] — written to
-  ///      [tempCoverFile].
+  ///   1. In-memory `coverBytes` already on the [MatchResult].
   ///   2. Locally cached, resized poster from [PosterCacheService]. Also
   ///      updates `cachedPosterPath` on the result.
-  ///   3. Direct HTTP download of `posterUrl` into [tempCoverFile].
-  ///   4. Local file referenced by `posterUrl` — copied into [tempCoverFile].
+  ///   3. Direct download of `posterUrl`.
+  ///   4. Local file referenced by `posterUrl` (user picked an image).
   ///
-  /// Returns the path to a usable cover file, or `null` when no cover could
-  /// be prepared (caller should still embed metadata without artwork).
-  Future<String?> _prepareCoverPath(int index, File tempCoverFile) async {
+  /// [tempPath] is a unique scratch path for this job. Returns the path to a
+  /// usable cover file, or `null` when no cover could be prepared (metadata
+  /// is still embedded without artwork).
+  Future<String?> _prepareCoverPath(int index, String tempPath) async {
     final match = _matchResults[index];
 
-    if (match.coverBytes != null) {
+    if (match.coverBytes != null && match.coverBytes!.isNotEmpty) {
       try {
-        tempCoverFile.writeAsBytesSync(match.coverBytes!);
-        if (tempCoverFile.existsSync()) return tempCoverFile.path;
+        await File(tempPath).writeAsBytes(match.coverBytes!, flush: true);
+        return tempPath;
       } catch (e) {
-        debugPrint("⚠️  Failed to write cover from bytes: $e");
+        AppLog.warn('could not write cover bytes: $e');
       }
     }
 
     final posterUrl = match.posterUrl;
     if (posterUrl == null || posterUrl.isEmpty) return null;
 
-    final cachedPath = await PosterCacheService.downloadAndCachePoster(
-      posterUrl: posterUrl,
-      title: match.title ?? 'unknown',
-      year: match.year,
-      mediaType: match.season != null ? 'tv' : 'movie',
-      season: match.season,
-    );
-    if (cachedPath != null) {
-      _matchResults[index] = match.copyWith(cachedPosterPath: cachedPath);
-      return cachedPath;
-    }
-
     if (posterUrl.startsWith('http')) {
-      await CoreBackend.downloadCover(posterUrl, tempCoverFile.path);
-      if (tempCoverFile.existsSync() && tempCoverFile.lengthSync() > 1000) {
-        return tempCoverFile.path;
+      final cachedPath = await PosterCacheService.downloadAndCachePoster(
+        posterUrl: posterUrl,
+        title: match.title ?? 'unknown',
+        year: match.year,
+        mediaType: match.season != null ? 'tv' : 'movie',
+        season: match.season,
+      );
+      if (cachedPath != null && File(cachedPath).existsSync()) {
+        _matchResults[index] = match.copyWith(cachedPosterPath: cachedPath);
+        return cachedPath;
+      }
+      final bytes = await ApiClient.getImageBytes(posterUrl);
+      if (bytes != null && bytes.length > 1000) {
+        await File(tempPath).writeAsBytes(bytes, flush: true);
+        return tempPath;
       }
       return null;
     }
 
     if (File(posterUrl).existsSync()) {
-      File(posterUrl).copySync(tempCoverFile.path);
-      if (tempCoverFile.existsSync()) return tempCoverFile.path;
+      await File(posterUrl).copy(tempPath);
+      return tempPath;
     }
     return null;
   }
@@ -97,19 +127,19 @@ class FileStateService with ChangeNotifier {
   // Manual Override Support
   void updateManualMatch(int index, MatchResult result) {
     if (index >= 0 && index < _inputFiles.length) {
-      // Ensure matchResults has enough slots
       while (_matchResults.length <= index) {
-        _matchResults.add(MatchResult(newName: "")); // Placeholder
+        _matchResults.add(MatchResult(newName: ""));
       }
       _matchResults[index] = result;
       notifyListeners();
     }
   }
 
-  // Reset renamed status so user can re-apply metadata
+  /// Make an applied file pending again so metadata can be re-applied. The
+  /// record moves to the file's current location so Apply uses the right path.
   void resetRenamedStatus(int index) {
     if (index >= 0 && index < _inputFiles.length) {
-      _inputFiles[index].renamedPath = null;
+      _inputFiles[index] = MediaRecord(_inputFiles[index].currentPath);
       notifyListeners();
     }
   }
@@ -126,8 +156,6 @@ class FileStateService with ChangeNotifier {
     notifyListeners();
 
     try {
-      // Re-map inputFiles to ensure parsing is fresh if needed? No, MediaRecord is static once created.
-
       List<MatchResult> results = await CoreBackend.matchTitles(
         _inputFiles,
         seriesFormat: settings.seriesFormat,
@@ -143,9 +171,6 @@ class FileStateService with ChangeNotifier {
 
       _matchResults.clear();
       _matchResults.addAll(results);
-
-      // Note: Statistics are incremented only on successful renames,
-      // not on matches. See renameSingleFile in renamer_page.dart
     } catch (e) {
       debugPrint("Error matching: $e");
     } finally {
@@ -174,15 +199,12 @@ class FileStateService with ChangeNotifier {
     notifyListeners();
 
     try {
-      // Get the original file
       final originalFile = _inputFiles[index];
 
-      // Create a MediaRecord with overridden title/season/episode if provided
       final MediaRecord fileToMatch;
       if (overrideTitle != null || overrideSeason != null || overrideEpisode != null) {
         debugPrint(
             '🔄 Using overridden values for search: Title="${overrideTitle ?? originalFile.title}" S${overrideSeason ?? originalFile.season}E${overrideEpisode ?? originalFile.episode}');
-        // Create a copy with overridden values
         fileToMatch = MediaRecord.withOverrides(
           originalFile.fullFilePath,
           title: overrideTitle,
@@ -193,9 +215,8 @@ class FileStateService with ChangeNotifier {
         fileToMatch = originalFile;
       }
 
-      // Match just this one file
       List<MatchResult> results = await CoreBackend.matchTitles(
-        [fileToMatch], // Match with potentially overridden values
+        [fileToMatch],
         seriesFormat: settings.seriesFormat,
         movieFormat: settings.movieFormat,
         tmdbApiKey: settings.tmdbApiKey,
@@ -207,8 +228,7 @@ class FileStateService with ChangeNotifier {
         seasonDigits: settings.seasonDigits,
       );
 
-      if (results.isNotEmpty) {
-        // Ensure matchResults has enough slots
+      if (results.isNotEmpty && index < _inputFiles.length) {
         while (_matchResults.length <= index) {
           _matchResults.add(MatchResult(newName: ""));
         }
@@ -228,9 +248,6 @@ class FileStateService with ChangeNotifier {
         }
 
         _matchResults[index] = result;
-
-        // Note: Statistics are incremented only on successful renames,
-        // not on matches. See renameSingleFile in renamer_page.dart
       }
     } catch (e) {
       debugPrint("Error matching single file: $e");
@@ -240,265 +257,295 @@ class FileStateService with ChangeNotifier {
     }
   }
 
-  Future<void> renameFiles({SettingsService? settings}) async {
-    if (_inputFiles.length != _matchResults.length) return;
+  // ---------------------------------------------------------------------------
+  // Apply (rename + cover + metadata)
+  // ---------------------------------------------------------------------------
+
+  /// Apply rename/cover/metadata to every file that hasn't been applied yet.
+  Future<ApplySummary> renameFiles({SettingsService? settings}) {
+    final pending = [
+      for (var i = 0; i < _inputFiles.length; i++)
+        if (!_inputFiles[i].isRenamed) i,
+    ];
+    return _apply(pending, settings);
+  }
+
+  /// Apply a single file. Returns true when it was applied (possibly with
+  /// notes such as "cover skipped").
+  Future<bool> renameSingleFile(int index, {SettingsService? settings}) async {
+    if (index < 0 || index >= _inputFiles.length) return false;
+    if (_inputFiles[index].isRenamed) return true;
+    final summary = await _apply([index], settings);
+    return summary.failed == 0 && summary.skipped == 0;
+  }
+
+  /// The shared Apply pipeline:
+  ///  1. decide which files can be processed (matched, have a name)
+  ///  2. rename them all safely (collision-free, never overwrites, journaled)
+  ///  3. write cover + metadata, [parallelJobs] files at a time
+  ///  4. record a per-file [ApplyOutcome] for the UI
+  Future<ApplySummary> _apply(List<int> indices, SettingsService? settings) async {
+    final summary = ApplySummary();
+    if (indices.isEmpty || _isLoading) return summary;
 
     _isLoading = true;
     _applyProgress = 0;
-    _applyTotal = _inputFiles.length;
+    _applyTotal = indices.length;
     notifyListeners();
 
+    final doRename = settings?.doRename ?? true;
+    final doCover = settings?.doCover ?? true;
+    final doEmbedFields = settings?.doEmbedFields ?? true;
+
     try {
-      List<String> oldPaths = _inputFiles.map((m) => m.fullFilePath).toList();
-      List<String> newNames =
-          _matchResults.map((r) => _sanitizeFilename(r.newName)).toList();
-
-      for (int i = 0; i < _matchResults.length; i++) {
-        _matchResults[i].newName = newNames[i];
-      }
-
-      final doRename      = settings?.doRename      ?? true;
-      final doCover       = settings?.doCover        ?? true;
-      final doEmbedFields = settings?.doEmbedFields  ?? true;
-
-      if (doRename) {
-        CoreBackend.performFileRenaming(oldPaths, newNames);
-      }
-
-      final exePath = Platform.resolvedExecutable;
-      final appDir = p.dirname(exePath);
-      final cacheDir = Directory(p.join(appDir, 'UserData', 'Cache'));
-      if (!cacheDir.existsSync()) {
-        cacheDir.createSync(recursive: true);
-      }
-
-      // Process up to 3 files concurrently — each file runs an independent
-      // external process (mkvpropedit / AtomicParsley) with a unique temp path.
-      int nextIndex = 0;
-
-      Future<void> worker() async {
-        while (true) {
-          final i = nextIndex++;
-          if (i >= _inputFiles.length) break;
-
-          final parentDir = p.dirname(oldPaths[i]);
-          final newName = newNames[i];
-          final newFullPath = doRename ? p.join(parentDir, newName) : oldPaths[i];
-
-          if (!doCover && !doEmbedFields) {
-            _inputFiles[i].renamedPath = newFullPath;
-            _applyProgress++;
-            notifyListeners();
+      // 1. Eligibility.
+      final work = <int>[];
+      final names = <int, String>{};
+      for (final i in indices) {
+        final match = i < _matchResults.length ? _matchResults[i] : null;
+        final hasMatch = match != null &&
+            ((match.title?.trim().isNotEmpty ?? false) ||
+                match.newName.trim().isNotEmpty);
+        if (!hasMatch) {
+          _finish(i, summary, const ApplyOutcome(ApplyStatus.skipped,
+              'No metadata yet — search for this file first'));
+          continue;
+        }
+        if (doRename) {
+          final name = _targetName(match.newName, _inputFiles[i].currentPath);
+          if (name == null) {
+            _finish(i, summary, const ApplyOutcome(ApplyStatus.skipped,
+                'No new file name — check the naming format'));
             continue;
           }
+          names[i] = name;
+        }
+        work.add(i);
+      }
 
-          final fileName = p.basenameWithoutExtension(newName);
-          final tempCoverFile =
-              File(p.join(cacheDir.path, '${fileName}_cover.jpg'));
-          String? coverPathForEmbedding;
-
-          if (doCover) {
-            coverPathForEmbedding = await _prepareCoverPath(i, tempCoverFile);
+      // 2. Rename, all at once so collisions inside the batch are resolved.
+      final paths = <int, String>{};
+      final notes = <int, List<String>>{};
+      if (doRename && work.isNotEmpty) {
+        final plan = RenamePlanner.plan([
+          for (final i in work)
+            RenameRequest(_inputFiles[i].currentPath, names[i]!),
+        ]);
+        final outcomes = const RenameExecutor().execute(plan);
+        try {
+          _journal.record(outcomes);
+          if (outcomes.any((o) => o.renamed)) _canUndo = true;
+        } catch (e) {
+          AppLog.warn('could not save undo journal: $e');
+        }
+        for (var k = 0; k < work.length; k++) {
+          final i = work[k];
+          final o = outcomes[k];
+          if (o.failed) {
+            _finish(i, summary,
+                ApplyOutcome(ApplyStatus.failed, 'Rename failed: ${o.error}'));
+            continue;
           }
-
-          await CoreBackend.embedMetadata(
-            newFullPath,
-            coverPathForEmbedding,
-            _matchResults[i],
-            settings: settings,
-            embedFields: doEmbedFields,
-          );
-
-          _inputFiles[i].renamedPath = newFullPath;
-
-          if (coverPathForEmbedding == tempCoverFile.path &&
-              tempCoverFile.existsSync()) {
-            try {
-              tempCoverFile.deleteSync();
-            } catch (e) {
-              debugPrint("⚠️  Failed to delete temp cover file: $e");
-            }
+          paths[i] = o.finalPath;
+          _matchResults[i].newName = p.basename(o.finalPath);
+          if (o.suffixed) {
+            (notes[i] ??= []).add(
+                'Name already taken — saved as "${p.basename(o.finalPath)}"');
           }
-
-          _applyProgress++;
-          notifyListeners();
+        }
+      } else {
+        for (final i in work) {
+          paths[i] = _inputFiles[i].currentPath;
         }
       }
 
-      await Future.wait(List.generate(3, (_) => worker()));
+      // 3. Embed.
+      final queue = paths.keys.toList();
+      if (!doCover && !doEmbedFields) {
+        for (final i in queue) {
+          _finish(i, summary, _outcomeFor(null, notes[i], renamed: doRename),
+              path: paths[i]);
+        }
+      } else if (queue.isNotEmpty) {
+        final tools = await ToolResolver.resolveToolSet(settings: settings);
+        var next = 0;
+        Future<void> worker() async {
+          while (next < queue.length) {
+            final i = queue[next++];
+            final path = paths[i]!;
+            String? tempCover;
+            try {
+              String? coverPath;
+              if (doCover) {
+                tempCover = AppPaths.tempFile('cover', '.img');
+                coverPath = await _prepareCoverPath(i, tempCover);
+                if (coverPath == null) (notes[i] ??= []).add('No cover available');
+              }
+              final result = await MetadataEmbedder.embed(
+                EmbedJob(
+                  filePath: path,
+                  coverPath: coverPath,
+                  metadata: EmbedMetadata.fromMatch(
+                    _matchResults[i],
+                    seasonDigits: settings?.seasonDigits ?? 2,
+                    episodeDigits: settings?.episodeDigits ?? 2,
+                  ),
+                  embedFields: doEmbedFields,
+                  removeAllImages: settings?.removeAllCoversBeforeEmbed ?? false,
+                  keepBackup: settings?.keepBackupBeforeModify ?? false,
+                ),
+                tools,
+              );
+              final saved = doEmbedFields
+                  ? (coverPath != null ? 'Info and cover saved' : 'Info saved')
+                  : 'Cover saved';
+              _finish(
+                  i,
+                  summary,
+                  _outcomeFor(result, notes[i],
+                      renamed: doRename, saved: saved),
+                  path: path, embedFailed: result.status == EmbedStatus.failed);
+            } catch (e, st) {
+              AppLog.error('apply failed for $path', e, st);
+              _finish(
+                  i,
+                  summary,
+                  const ApplyOutcome(ApplyStatus.failed,
+                      'Not changed — your file was left untouched'),
+                  path: path, embedFailed: true);
+            } finally {
+              SafeFile.deleteQuietly(tempCover);
+            }
+          }
+        }
 
-      if (doRename) {
-        _lastRenamedOldPaths = List.from(oldPaths);
-        _lastRenamedNewNames = List.from(newNames);
-        _canUndo = true;
+        await Future.wait(List.generate(parallelJobs, (_) => worker()));
       }
-    } catch (e) {
-      debugPrint("Error during rename: $e");
+    } catch (e, st) {
+      AppLog.error('apply crashed', e, st);
     } finally {
       _isLoading = false;
       _applyProgress = 0;
       _applyTotal = 0;
       notifyListeners();
     }
+    AppLog.info('apply finished: ${summary.describe()}');
+    await AppLog.flush();
+    return summary;
   }
 
-  /// Rename a single file at the given index
-  /// Returns true if successful, false otherwise
-  Future<bool> renameSingleFile(int index, {SettingsService? settings}) async {
-    if (index < 0 || index >= _inputFiles.length) {
-      debugPrint("❌ Invalid index: $index");
-      return false;
+  /// Final file name for [newName]: sanitized, with the source file's
+  /// extension added when missing. Returns null if nothing usable is left.
+  String? _targetName(String newName, String sourcePath) {
+    var name = _sanitizeFilename(newName);
+    final ext = p.extension(sourcePath);
+    if (ext.isNotEmpty && !name.toLowerCase().endsWith(ext.toLowerCase())) {
+      name = '$name$ext';
     }
-    if (index >= _matchResults.length) {
-      debugPrint("❌ No match result for index: $index");
-      return false;
-    }
-    if (_inputFiles[index].isRenamed) {
-      debugPrint("ℹ️ Already renamed");
-      return true; // Already renamed is considered success
-    }
+    final stem = name.substring(0, name.length - ext.length).trim();
+    if (stem.isEmpty || stem == '.' || stem == '..') return null;
+    return name;
+  }
 
-    _isLoading = true;
+  ApplyOutcome _outcomeFor(EmbedResult? r, List<String>? notes,
+      {required bool renamed, String saved = 'Info saved'}) {
+    // UI messages are short and plain; the tool used and any technical
+    // output are already in the log (MetadataEmbedder logs every result).
+    final hasNotes = notes != null && notes.isNotEmpty;
+    final extra = hasNotes ? ' · ${notes.join(' · ')}' : '';
+    final okStatus = hasNotes ? ApplyStatus.warning : ApplyStatus.done;
+    final prefix = renamed ? 'Renamed · ' : '';
+    if (r == null) {
+      return ApplyOutcome(
+          okStatus, '${renamed ? 'Renamed' : 'Nothing selected to change'}$extra');
+    }
+    switch (r.status) {
+      case EmbedStatus.success:
+        return ApplyOutcome(okStatus, '$prefix$saved$extra');
+      case EmbedStatus.coverSkipped:
+        return ApplyOutcome(ApplyStatus.warning,
+            '${prefix}Info saved without cover — the picture couldn\'t be added safely$extra');
+      case EmbedStatus.skipped:
+        return ApplyOutcome(ApplyStatus.warning, '$prefix${r.message}$extra');
+      case EmbedStatus.failed:
+        return ApplyOutcome(ApplyStatus.failed,
+            '${renamed ? 'Renamed, but info not saved' : 'Not changed'} — ${_failureReason(r.message)}');
+    }
+  }
+
+  /// Turns a technical failure into something the user can act on.
+  static String _failureReason(String technical) {
+    final t = technical.toLowerCase();
+    if (t.contains('not installed') ||
+        t.contains('ffprobe not found') ||
+        t.contains('could not start')) {
+      return 'a required tool is missing (Settings › Tools)';
+    }
+    if (t.contains('file not found')) return 'the file was moved or deleted';
+    if (t.contains('backup')) return 'the backup copy couldn\'t be created (disk full?)';
+    if (t.contains('in use') || t.contains('being used')) {
+      return 'the file is open in another program';
+    }
+    if (t.contains('cannot read') || t.contains('unreadable')) {
+      return 'the file couldn\'t be read';
+    }
+    return 'your file was left untouched';
+  }
+
+  /// Stores the outcome and the file's current location.
+  ///
+  /// When embedding failed the record is moved to [path] but left pending, so
+  /// the user can fix the cause and press Apply again.
+  void _finish(int i, ApplySummary summary, ApplyOutcome outcome,
+      {String? path, bool embedFailed = false}) {
+    if (i >= _inputFiles.length) return;
+    if (path != null && embedFailed) {
+      _inputFiles[i] = MediaRecord(path)..outcome = outcome;
+    } else {
+      if (path != null) _inputFiles[i].renamedPath = path;
+      _inputFiles[i].outcome = outcome;
+    }
+    summary.add(
+        outcome.status, i < _matchResults.length ? _matchResults[i].type : null);
+    _applyProgress++;
     notifyListeners();
-
-    try {
-      String oldPath = _inputFiles[index].fullFilePath;
-      String newName = _matchResults[index].newName;
-
-      // Validate the new name
-      if (newName.isEmpty) {
-        debugPrint("❌ New name is empty");
-        return false;
-      }
-
-      // Sanitize the filename - remove invalid Windows characters
-      newName = _sanitizeFilename(newName);
-
-      // Update the match result with sanitized name
-      _matchResults[index].newName = newName;
-
-      final doRename      = settings?.doRename      ?? true;
-      final doCover       = settings?.doCover        ?? true;
-      final doEmbedFields = settings?.doEmbedFields  ?? true;
-
-      String parentDir = p.dirname(oldPath);
-      String newFullPath = doRename ? p.join(parentDir, newName) : oldPath;
-
-      if (!doRename) {
-        debugPrint("📂 Rename disabled: embedding into $oldPath");
-      } else {
-        debugPrint("📂 Renaming: $oldPath");
-        debugPrint("📂 To: $newFullPath");
-      }
-
-      // Verify the source file exists
-      if (!File(oldPath).existsSync()) {
-        debugPrint("❌ Source file does not exist: $oldPath");
-        return false;
-      }
-
-      if (doRename) {
-        CoreBackend.performFileRenaming([oldPath], [newName]);
-      }
-
-      // Create UserData/Cache folder for temporary cover files
-      final exePath = Platform.resolvedExecutable;
-      final appDir = p.dirname(exePath);
-      final cacheDir = Directory(p.join(appDir, 'UserData', 'Cache'));
-
-      if (!cacheDir.existsSync()) {
-        cacheDir.createSync(recursive: true);
-        debugPrint("📁 Created cache directory: ${cacheDir.path}");
-      }
-
-      final fileName = p.basenameWithoutExtension(newName);
-      File tempCoverFile = File(p.join(cacheDir.path, '${fileName}_cover.jpg'));
-      String? coverPathForEmbedding;
-
-      if (doCover) {
-        coverPathForEmbedding = await _prepareCoverPath(index, tempCoverFile);
-        if (coverPathForEmbedding != null) {
-          debugPrint("✅ Cover prepared: $coverPathForEmbedding");
-        }
-      }
-
-      if (doCover || doEmbedFields) {
-        debugPrint("🎬 Embedding metadata for: $newName");
-        await CoreBackend.embedMetadata(
-          newFullPath,
-          coverPathForEmbedding,
-          _matchResults[index],
-          settings: settings,
-          embedFields: doEmbedFields,
-        );
-      }
-
-      // Clean up temporary cover file (not cached files)
-      if (coverPathForEmbedding == tempCoverFile.path && tempCoverFile.existsSync()) {
-        try {
-          tempCoverFile.deleteSync();
-          debugPrint("🗑️  Cleaned up temp cover: ${tempCoverFile.path}");
-        } catch (e) {
-          debugPrint("⚠️  Failed to delete temp cover file: $e");
-        }
-      }
-
-      // Mark as renamed
-      _inputFiles[index].renamedPath = newFullPath;
-      debugPrint("✅ Rename successful!");
-      return true;
-    } catch (e) {
-      debugPrint("❌ Error renaming single file: $e");
-      return false;
-    } finally {
-      _isLoading = false;
-      notifyListeners();
-    }
   }
 
   void clearRenamedFiles() {
-    // Remove files backwards to maintain indices alignment
+    if (_isLoading) return;
     for (int i = _inputFiles.length - 1; i >= 0; i--) {
       if (_inputFiles[i].isRenamed) {
         _inputFiles.removeAt(i);
-        if (i < _matchResults.length) {
-          _matchResults.removeAt(i);
-        }
+        if (i < _matchResults.length) _matchResults.removeAt(i);
       }
     }
     notifyListeners();
   }
 
-  void undo() {
-    if (!_canUndo) return;
-    try {
-      List<String> currentFullPaths = [];
-      List<String> originalFilenames = [];
-
-      for (int i = 0; i < _lastRenamedOldPaths.length; i++) {
-        String oldFullPath = _lastRenamedOldPaths[i];
-        String newName = _lastRenamedNewNames[i];
-
-        int lastSep = oldFullPath.lastIndexOf(RegExp(r'[/\\]'));
-        String parent = oldFullPath.substring(0, lastSep);
-        String sep = oldFullPath.contains('\\') ? '\\' : '/';
-        String currentPath = "$parent$sep$newName";
-        String originalName = oldFullPath.substring(lastSep + 1);
-
-        currentFullPaths.add(currentPath);
-        originalFilenames.add(originalName);
+  /// Undo the last rename batch (also after a restart). Written metadata is
+  /// not reverted. A file whose original name has been taken in the meantime
+  /// gets a " (2)" suffix instead of overwriting anything.
+  ({int restored, int failed}) undo() {
+    if (_isLoading) return (restored: 0, failed: 0);
+    final outcomes = _journal.undo();
+    _canUndo = false;
+    var restored = 0, failed = 0;
+    for (final o in outcomes) {
+      if (!o.renamed) {
+        failed++;
+        continue;
       }
-
-      CoreBackend.performFileRenaming(currentFullPaths, originalFilenames);
-
-      _canUndo = false;
-      _inputFiles.clear();
-      _matchResults.clear();
-      notifyListeners();
-    } catch (e) {
-      debugPrint("Undo error: $e");
+      restored++;
+      final i = _inputFiles.indexWhere((r) => p.equals(r.currentPath, o.source));
+      if (i >= 0) _inputFiles[i] = MediaRecord(o.finalPath);
     }
+    notifyListeners();
+    return (restored: restored, failed: failed);
   }
+
+  // ---------------------------------------------------------------------------
+  // Adding files
+  // ---------------------------------------------------------------------------
 
   /// Recursively lists video files inside a directory.
   List<String> _listVideoFiles(String dirPath) {
@@ -517,6 +564,7 @@ class FileStateService with ChangeNotifier {
   }
 
   Future<void> addFiles(List<XFile> files, {SettingsService? settings}) async {
+    if (_isLoading) return;
     _isAddingFiles = true;
     notifyListeners();
 
@@ -532,63 +580,45 @@ class FileStateService with ChangeNotifier {
         expanded.add(file);
       }
     }
-    final effectiveFiles = expanded;
 
     int filesWithMetadata = 0;
     int filesAdded = 0;
 
-    debugPrint("\n📁 Adding ${effectiveFiles.length} files...");
+    debugPrint("\n📁 Adding ${expanded.length} files...");
 
     try {
-      for (var file in effectiveFiles) {
-        // Avoid duplicates
-        bool exists = _inputFiles.any((f) => f.fullFilePath == file.path);
-        if (!exists) {
-          _inputFiles.add(MediaRecord(file.path));
-          filesAdded++;
-
-          debugPrint("  Processing: ${p.basename(file.path)}");
-
-          // Try to read existing metadata
-          try {
-            MatchResult? existingMetadata = await CoreBackend.readMetadata(
-              file.path,
-              settings: settings,
-            );
-            if (existingMetadata != null) {
-              // Ensure matchResults has enough slots
-              while (_matchResults.length < _inputFiles.length) {
-                _matchResults.add(MatchResult(newName: ""));
-              }
-              // Update the last added file's metadata
-              _matchResults[_inputFiles.length - 1] = existingMetadata;
-              filesWithMetadata++;
-              debugPrint("    ✓ Metadata found: ${existingMetadata.title}");
-              debugPrint(
-                  "    📷 PosterURL: ${existingMetadata.posterUrl ?? 'NONE'}");
-            } else {
-              // Add placeholder if no metadata
-              while (_matchResults.length < _inputFiles.length) {
-                _matchResults.add(MatchResult(newName: ""));
-              }
-              debugPrint("    ✗ No metadata found");
-            }
-          } catch (e) {
-            debugPrint("    ❌ Error reading metadata: $e");
-            // Add placeholder on error
-            while (_matchResults.length < _inputFiles.length) {
-              _matchResults.add(MatchResult(newName: ""));
-            }
-          }
-        } else {
+      for (var file in expanded) {
+        final exists =
+            _inputFiles.any((f) => p.equals(f.currentPath, file.path));
+        if (exists) {
           debugPrint("  ⊘ Skipped (duplicate): ${p.basename(file.path)}");
+          continue;
+        }
+
+        // Keep both lists the same length at every step.
+        _inputFiles.add(MediaRecord(file.path));
+        _matchResults.add(MatchResult(newName: ""));
+        filesAdded++;
+        debugPrint("  Processing: ${p.basename(file.path)}");
+
+        try {
+          final existing =
+              await CoreBackend.readMetadata(file.path, settings: settings);
+          if (existing != null) {
+            _matchResults[_inputFiles.length - 1] = existing;
+            filesWithMetadata++;
+            debugPrint("    ✓ Metadata found: ${existing.title}");
+          } else {
+            debugPrint("    ✗ No metadata found");
+          }
+        } catch (e) {
+          debugPrint("    ❌ Error reading metadata: $e");
         }
       }
 
       debugPrint(
           "📊 Summary: Added $filesAdded files, $filesWithMetadata with metadata\n");
 
-      // Return info for snackbar (will be used by UI)
       _lastAddResult = {
         'added': filesAdded,
         'withMetadata': filesWithMetadata,
@@ -611,34 +641,31 @@ class FileStateService with ChangeNotifier {
     debugPrint("\n🖼️  Starting background cover extraction...");
 
     for (int i = 0; i < _inputFiles.length; i++) {
-      // Skip if already has cover bytes or is renamed
-      if (i < _matchResults.length) {
-        final match = _matchResults[i];
-        if (match.coverBytes != null || _inputFiles[i].isRenamed) {
-          continue;
+      if (i >= _matchResults.length) break;
+      final match = _matchResults[i];
+      final record = _inputFiles[i];
+      if (match.coverBytes != null || record.isRenamed) continue;
+
+      try {
+        final String filePath = record.currentPath;
+        debugPrint("  Extracting cover for: ${p.basename(filePath)}");
+
+        final coverBytes =
+            await CoreBackend.extractCover(filePath, settings: settings);
+
+        // The list may have changed while we were extracting.
+        if (coverBytes != null &&
+            i < _inputFiles.length &&
+            identical(_inputFiles[i], record) &&
+            identical(_matchResults[i], match)) {
+          _matchResults[i] = match.copyWith(coverBytes: coverBytes);
+          notifyListeners();
+          debugPrint("    ✅ Cover extracted");
+        } else if (coverBytes == null) {
+          debugPrint("    ⚠️  No cover found");
         }
-
-        // Extract cover for this file
-        try {
-          final String filePath = _inputFiles[i].fullFilePath;
-          debugPrint("  Extracting cover for: ${p.basename(filePath)}");
-
-          final coverBytes =
-              await CoreBackend.extractCover(filePath, settings: settings);
-
-          if (coverBytes != null) {
-            // Update match result with cover bytes using copyWith to preserve all fields
-            _matchResults[i] = match.copyWith(coverBytes: coverBytes);
-
-            // Notify UI to update this card
-            notifyListeners();
-            debugPrint("    ✅ Cover extracted");
-          } else {
-            debugPrint("    ⚠️  No cover found");
-          }
-        } catch (e) {
-          debugPrint("    ❌ Error extracting cover: $e");
-        }
+      } catch (e) {
+        debugPrint("    ❌ Error extracting cover: $e");
       }
     }
 
@@ -652,6 +679,7 @@ class FileStateService with ChangeNotifier {
   }
 
   void clearAll() {
+    if (_isLoading) return;
     _inputFiles.clear();
     _matchResults.clear();
     ApiClient.clearCache();
@@ -659,13 +687,51 @@ class FileStateService with ChangeNotifier {
   }
 
   void removeFileAt(int index) {
+    if (_isLoading) return; // indices must stay stable while applying
     if (index < _inputFiles.length) {
       _inputFiles.removeAt(index);
-      if (index < _matchResults.length) {
-        _matchResults.removeAt(index);
-      }
+      if (index < _matchResults.length) _matchResults.removeAt(index);
       notifyListeners();
     }
   }
+}
 
+/// Counts from one Apply run, used for the summary message and statistics.
+class ApplySummary {
+  int done = 0;
+  int warnings = 0;
+  int failed = 0;
+  int skipped = 0;
+  int episodesApplied = 0;
+  int moviesApplied = 0;
+
+  int get total => done + warnings + failed + skipped;
+  int get succeeded => done + warnings;
+
+  void add(ApplyStatus status, String? type) {
+    switch (status) {
+      case ApplyStatus.done:
+        done++;
+      case ApplyStatus.warning:
+        warnings++;
+      case ApplyStatus.failed:
+        failed++;
+      case ApplyStatus.skipped:
+        skipped++;
+    }
+    if (status == ApplyStatus.done || status == ApplyStatus.warning) {
+      if (type == 'episode') episodesApplied++;
+      if (type == 'movie') moviesApplied++;
+    }
+  }
+
+  String describe() {
+    final parts = <String>[
+      if (succeeded > 0) '$succeeded applied',
+      if (warnings > 0) '$warnings with notes',
+      if (failed > 0) '$failed failed',
+      if (skipped > 0) '$skipped skipped',
+    ];
+    return parts.isEmpty ? 'Nothing to apply' : parts.join(', ');
+  }
 }

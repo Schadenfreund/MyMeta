@@ -340,34 +340,20 @@ class _FormatsPageState extends State<FormatsPage> {
   }
 
   Widget _buildHelpCard(BuildContext context) {
-    final accentColor = Theme.of(context).colorScheme.primary;
-
-    return Container(
-      decoration: BoxDecoration(
-        color: accentColor.withOpacity(0.05),
-        borderRadius: BorderRadius.circular(AppDimensions.cardBorderRadius),
-        border: Border.all(
-          color: accentColor.withOpacity(0.2),
-        ),
-      ),
-      padding: const EdgeInsets.all(AppSpacing.lg),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          AppCardHeader(
-            icon: Icons.info_outline,
-            title: 'Formatting Tips',
-            accentColor: accentColor,
-          ),
-          const SizedBox(height: AppSpacing.md),
-          _buildTip('Click on any token to insert it at cursor position'),
-          _buildTip(
-              'Use standard characters like dashes, spaces, and parentheses'),
-          _buildTip('Changes apply to newly renamed files'),
-          _buildTip(
-              'Test your format with a few files before batch processing'),
-        ],
-      ),
+    return AppCard(
+      icon: Icons.lightbulb_outline,
+      title: 'Tips',
+      description: 'How naming formats work',
+      accentColor: Theme.of(context).colorScheme.primary,
+      collapsible: true,
+      initiallyExpanded: false,
+      children: [
+        _buildTip('Click a token to insert it where the cursor is.'),
+        _buildTip('Add your own text around tokens — dashes, spaces and brackets are fine.'),
+        _buildTip('Characters Windows doesn\'t allow in file names (such as : or ?) are removed automatically.'),
+        _buildTip('If a name is already taken, MyMeta adds " (2)" instead of overwriting.'),
+        _buildTip('A new format applies the next time you press Apply.'),
+      ],
     );
   }
 

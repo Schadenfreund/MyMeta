@@ -79,7 +79,7 @@ class _UpdateCheckCardState extends State<UpdateCheckCard> {
         );
         break;
       case UpdateCheckStatus.checkFailed:
-        SnackbarHelper.showError(
+        SnackbarHelper.showFailure(
           context,
           result.errorMessage ?? 'Could not check for updates.',
         );
@@ -231,7 +231,7 @@ class _UpdateCheckCardState extends State<UpdateCheckCard> {
     final error = await _updateService.launchUpdateScript();
     if (error != null) {
       if (mounted) {
-        SnackbarHelper.showError(context, error);
+        SnackbarHelper.showFailure(context, error);
       }
       return;
     }
