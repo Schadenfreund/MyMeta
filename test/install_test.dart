@@ -82,6 +82,11 @@ void main() {
     File(p.join(target.path, 'UserData', 'settings.json')).writeAsStringSync('mine');
     File(p.join(target.path, 'data.txt')).writeAsStringSync('old');
     File(p.join(source.path, 'data.txt')).writeAsStringSync('new');
+    // Same size and time as the old file: must be replaced all the same.
+    final time = DateTime(2026);
+    for (final dir in [source, target]) {
+      File(p.join(dir.path, 'data.txt')).setLastModifiedSync(time);
+    }
     // A harmless program that exits at once stands in for MyMeta.exe.
     File(p.join(Platform.environment['SystemRoot']!, 'System32', 'whoami.exe'))
         .copySync(p.join(source.path, 'MyMeta.exe'));
