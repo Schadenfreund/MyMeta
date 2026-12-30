@@ -2,6 +2,11 @@
 
 What's new in each version of MyMeta.
 
+## [1.2.1] - 2026-12-30
+
+- New update message: see what's new at a glance.
+- If an update fails, MyMeta tells you why.
+
 ## [1.2.0] - 2026-12-30
 
 Searching many files at once is now reliable, and you decide what is a movie and what is a series.

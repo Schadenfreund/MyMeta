@@ -10,6 +10,7 @@ import '../utils/snackbar_helper.dart';
 import '../widgets/about_card.dart';
 import '../widgets/accent_color_picker.dart';
 import '../widgets/app_card.dart';
+import '../widgets/support_message.dart';
 import '../widgets/tool_paths_card.dart';
 import '../widgets/update_check_card.dart';
 
@@ -67,7 +68,7 @@ class _SettingsPageState extends State<SettingsPage> {
           gap,
           const AboutCard(),
           const SizedBox(height: AppSpacing.lg),
-          _SupportFooter(accent: s.accentColor),
+          SupportMessage(accentColor: s.accentColor),
           const SizedBox(height: AppSpacing.xl),
         ],
       ),
@@ -295,43 +296,6 @@ class _AppearanceCard extends StatelessWidget {
         const SizedBox(height: AppSpacing.sm),
         const AccentColorPicker(),
       ],
-    );
-  }
-}
-
-class _SupportFooter extends StatelessWidget {
-  final Color accent;
-  const _SupportFooter({required this.accent});
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Column(
-        children: [
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text('Made with '),
-              Icon(Icons.favorite, size: 16, color: accent),
-              const Text(' — if MyMeta saves you time, consider supporting it.'),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.md),
-          FilledButton(
-            onPressed: () async {
-              final ok = await launchUrl(
-                  Uri.parse('https://www.paypal.com/paypalme/ivburic'),
-                  mode: LaunchMode.externalApplication);
-              if (!ok && context.mounted) {
-                SnackbarHelper.showError(
-                    context, 'Could not open PayPal. Visit paypal.me/ivburic');
-              }
-            },
-            style: FilledButton.styleFrom(backgroundColor: accent),
-            child: const Text('Support'),
-          ),
-        ],
-      ),
     );
   }
 }

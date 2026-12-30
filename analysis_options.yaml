@@ -26,6 +26,7 @@ analyzer:
     - "**/*.g.dart"
     - "**/*.freezed.dart"
     - build/**
+    - releases/**
     - windows/**
     - android/**
     - ios/**

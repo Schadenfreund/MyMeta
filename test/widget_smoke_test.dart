@@ -10,7 +10,9 @@ import 'package:mymeta/pages/renamer_page.dart';
 import 'package:mymeta/pages/settings_page.dart';
 import 'package:mymeta/services/file_state_service.dart';
 import 'package:mymeta/services/settings_service.dart';
+import 'package:mymeta/services/update_service.dart';
 import 'package:mymeta/theme/app_theme.dart';
+import 'package:mymeta/widgets/update_dialog.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 
@@ -115,6 +117,41 @@ void main() {
       expect(find.textContaining('open in another program'), findsOneWidget);
     });
   }
+
+  testWidgets('the update message is short and offers support', (tester) async {
+    UpdateChoice? choice;
+    await pump(
+        tester,
+        Builder(
+            builder: (context) => TextButton(
+                onPressed: () async => choice = await showDialog<UpdateChoice>(
+                    context: context,
+                    builder: (_) => UpdateDialog(
+                          update: UpdateInfo(
+                            version: '9.9.9',
+                            downloadUrl: '',
+                            sha256Url: null,
+                            releaseNotes: [
+                              for (var i = 1; i <= 40; i++)
+                                '- **Change $i.** Details.'
+                            ].join('\n'),
+                            publishedAt: DateTime(2030),
+                          ),
+                          currentVersion: '1.0.0',
+                          accentColor: Colors.pink,
+                          canInstall: true,
+                        )),
+                child: const Text('open'))),
+        settings: SettingsService());
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.text('MyMeta 9.9.9'), findsOneWidget);
+    expect(find.textContaining('Change '), findsNWidgets(6));
+    expect(find.text('Support'), findsOneWidget);
+    await tester.tap(find.text('Update now'));
+    await tester.pumpAndSettle();
+    expect(choice, UpdateChoice.install);
+  });
 
   testWidgets('a search keeps running when the user switches tabs',
       (tester) async {
