@@ -31,7 +31,7 @@ class FileStateService with ChangeNotifier {
   final List<MatchResult> _matchResults = [];
 
   bool _isLoading = false;
-  bool _isAddingFiles = false;
+  int _addJobs = 0; // files can be dropped while others are still loading
   int _applyProgress = 0;
   int _applyTotal = 0;
 
@@ -47,7 +47,7 @@ class FileStateService with ChangeNotifier {
   List<MediaRecord> get inputFiles => _inputFiles;
   List<MatchResult> get matchResults => _matchResults;
   bool get isLoading => _isLoading;
-  bool get isAddingFiles => _isAddingFiles;
+  bool get isAddingFiles => _addJobs > 0;
 
   /// True when the last rename batch can be undone (persists across restarts).
   bool get canUndo => _canUndo;
@@ -74,8 +74,7 @@ class FileStateService with ChangeNotifier {
 
   /// Prepare a cover image for embedding by walking the priority chain:
   ///   1. In-memory `coverBytes` already on the [MatchResult].
-  ///   2. Locally cached, resized poster from [PosterCacheService]. Also
-  ///      updates `cachedPosterPath` on the result.
+  ///   2. Locally cached, resized poster from [PosterCacheService].
   ///   3. Direct download of `posterUrl`.
   ///   4. Local file referenced by `posterUrl` (user picked an image).
   ///
@@ -84,6 +83,8 @@ class FileStateService with ChangeNotifier {
   /// is still embedded without artwork).
   Future<String?> _prepareCoverPath(int index, String tempPath) async {
     final match = _matchResults[index];
+
+    if (match.coverFromFile) return null; // the file already has it
 
     if (match.coverBytes != null && match.coverBytes!.isNotEmpty) {
       try {
@@ -106,7 +107,6 @@ class FileStateService with ChangeNotifier {
         season: match.season,
       );
       if (cachedPath != null && File(cachedPath).existsSync()) {
-        _matchResults[index] = match.copyWith(cachedPosterPath: cachedPath);
         return cachedPath;
       }
       final bytes = await ApiClient.getImageBytes(posterUrl);
@@ -144,117 +144,124 @@ class FileStateService with ChangeNotifier {
     }
   }
 
-  Future<void> matchFiles(SettingsService settings) async {
-    if (_inputFiles.isEmpty) return;
+  // ---------------------------------------------------------------------------
+  // Search
+  // ---------------------------------------------------------------------------
 
-    if (!settings.hasAnyMetadataKey) {
-      debugPrint('⚠️ No API keys configured for batch matching');
-      return;
+  bool _isSearching = false;
+  int _searchProgress = 0;
+  int _searchTotal = 0;
+
+  /// True while [searchAll] is running. Lives here, not in the page, so a
+  /// search carries on when the user switches tabs.
+  bool get isSearching => _isSearching;
+  int get searchProgress => _searchProgress;
+  int get searchTotal => _searchTotal;
+
+  /// 'movie' or 'episode' for the file at [index]: what its current info says,
+  /// otherwise what the file name suggests.
+  String typeOf(int index) {
+    final match = index < _matchResults.length ? _matchResults[index] : null;
+    if (match != null &&
+        (match.title?.isNotEmpty ?? false) &&
+        (match.type?.isNotEmpty ?? false)) {
+      return match.type!;
     }
-
-    _isLoading = true;
-    notifyListeners();
-
-    try {
-      List<MatchResult> results = await CoreBackend.matchTitles(
-        _inputFiles,
-        seriesFormat: settings.seriesFormat,
-        movieFormat: settings.movieFormat,
-        tmdbApiKey: settings.tmdbApiKey,
-        omdbApiKey: settings.omdbApiKey,
-        anidbClientId: settings.anidbClientId,
-        metadataSource: settings.metadataSource,
-        useSeasonPoster: settings.useSeasonPoster,
-        episodeDigits: settings.episodeDigits,
-        seasonDigits: settings.seasonDigits,
-      );
-
-      _matchResults.clear();
-      _matchResults.addAll(results);
-    } catch (e) {
-      debugPrint("Error matching: $e");
-    } finally {
-      _isLoading = false;
-      notifyListeners();
-    }
+    return _inputFiles[index].type;
   }
 
-  // Match a single file by index
-  Future<void> matchSingleFile(
-    int index,
+  /// Searches every request in order. One failed file never stops the rest.
+  Future<SearchSummary> searchAll(
+    List<SearchRequest> requests,
     SettingsService settings, {
-    String? overrideTitle,
-    int? overrideSeason,
-    int? overrideEpisode,
-    String? overrideSource,
+    String? source,
   }) async {
-    if (index < 0 || index >= _inputFiles.length) return;
-
-    if (!settings.hasAnyMetadataKey) {
-      debugPrint('⚠️ No API keys configured for metadata search');
-      return;
-    }
+    final summary = SearchSummary();
+    if (_isLoading || isAddingFiles || requests.isEmpty) return summary;
 
     _isLoading = true;
+    _isSearching = true;
+    _searchProgress = 0;
+    _searchTotal = requests.length;
     notifyListeners();
-
     try {
-      final originalFile = _inputFiles[index];
-
-      final MediaRecord fileToMatch;
-      if (overrideTitle != null || overrideSeason != null || overrideEpisode != null) {
-        debugPrint(
-            '🔄 Using overridden values for search: Title="${overrideTitle ?? originalFile.title}" S${overrideSeason ?? originalFile.season}E${overrideEpisode ?? originalFile.episode}');
-        fileToMatch = MediaRecord.withOverrides(
-          originalFile.fullFilePath,
-          title: overrideTitle,
-          season: overrideSeason,
-          episode: overrideEpisode,
-        );
-      } else {
-        fileToMatch = originalFile;
+      for (final request in requests) {
+        summary.add(await _search(request, settings, source: source));
+        _searchProgress++;
+        notifyListeners();
       }
-
-      List<MatchResult> results = await CoreBackend.matchTitles(
-        [fileToMatch],
-        seriesFormat: settings.seriesFormat,
-        movieFormat: settings.movieFormat,
-        tmdbApiKey: settings.tmdbApiKey,
-        omdbApiKey: settings.omdbApiKey,
-        anidbClientId: settings.anidbClientId,
-        metadataSource: overrideSource ?? settings.metadataSource,
-        useSeasonPoster: settings.useSeasonPoster,
-        episodeDigits: settings.episodeDigits,
-        seasonDigits: settings.seasonDigits,
-      );
-
-      if (results.isNotEmpty && index < _inputFiles.length) {
-        while (_matchResults.length <= index) {
-          _matchResults.add(MatchResult(newName: ""));
-        }
-
-        MatchResult result = results.first;
-
-        // Download cover immediately if posterUrl is available
-        if (result.posterUrl != null &&
-            result.posterUrl!.isNotEmpty &&
-            result.posterUrl!.startsWith('http')) {
-          debugPrint("📥 Downloading cover for: ${result.title}");
-          final bytes = await ApiClient.getImageBytes(result.posterUrl!);
-          if (bytes != null && bytes.isNotEmpty) {
-            result = result.copyWith(coverBytes: bytes);
-            debugPrint("✅ Cover downloaded (${bytes.length} bytes)");
-          }
-        }
-
-        _matchResults[index] = result;
-      }
-    } catch (e) {
-      debugPrint("Error matching single file: $e");
     } finally {
+      _isSearching = false;
       _isLoading = false;
       notifyListeners();
     }
+    AppLog.info('search finished: ${summary.found} found, '
+        '${summary.notFound} without a match, ${summary.failed} failed');
+    return summary;
+  }
+
+  Future<SearchOutcome> _search(
+    SearchRequest request,
+    SettingsService settings, {
+    String? source,
+  }) async {
+    final record = request.record;
+    final before = _inputFiles.indexOf(record);
+    if (before < 0) return SearchOutcome.notFound;
+    final current =
+        before < _matchResults.length ? _matchResults[before] : null;
+    final type = request.type ?? typeOf(before);
+
+    MatchResult? match;
+    var outcome = SearchOutcome.found;
+    final failuresBefore = ApiClient.failureCount;
+    try {
+      match = await CoreBackend.matchRecord(
+        MediaRecord.withOverrides(
+          record.fullFilePath,
+          title: request.title,
+          type: type,
+          season: type == 'episode' ? current?.season : null,
+          episode: type == 'episode' ? current?.episode : null,
+        ),
+        settings,
+        source: source,
+      );
+      if (match == null) {
+        outcome = ApiClient.failureCount > failuresBefore
+            ? SearchOutcome.failed
+            : SearchOutcome.notFound;
+      } else {
+        final cover = await ApiClient.getImageBytes(match.posterUrl ?? '');
+        if (cover != null) match = match.copyWith(coverBytes: cover);
+      }
+    } catch (e, st) {
+      AppLog.error('search failed for ${record.fileName}', e, st);
+      outcome = SearchOutcome.failed;
+    }
+
+    // The list may have changed while we were waiting.
+    final index = _inputFiles.indexOf(record);
+    if (index < 0) return outcome;
+    if (match != null) {
+      record.outcome = type == 'episode' &&
+              (match.season == null || match.episode == null)
+          ? const ApplyOutcome(ApplyStatus.warning,
+              'Season or episode number is missing — open the file to add it')
+          : null;
+      _matchResults[index] = match;
+      record.autoMatched = true;
+    } else {
+      final kept = (current?.title?.isNotEmpty ?? false)
+          ? ' — old info and cover kept'
+          : '';
+      record.outcome = ApplyOutcome(
+          ApplyStatus.skipped,
+          outcome == SearchOutcome.failed
+              ? 'Search failed, please try again$kept'
+              : 'No match as ${type == 'episode' ? 'series' : 'movie'}$kept');
+    }
+    return outcome;
   }
 
   // ---------------------------------------------------------------------------
@@ -379,7 +386,9 @@ class FileStateService with ChangeNotifier {
               if (doCover) {
                 tempCover = AppPaths.tempFile('cover', '.img');
                 coverPath = await _prepareCoverPath(i, tempCover);
-                if (coverPath == null) (notes[i] ??= []).add('No cover available');
+                if (coverPath == null && !_matchResults[i].coverFromFile) {
+                  (notes[i] ??= []).add('No cover available');
+                }
               }
               final result = await MetadataEmbedder.embed(
                 EmbedJob(
@@ -396,9 +405,13 @@ class FileStateService with ChangeNotifier {
                 ),
                 tools,
               );
-              final saved = doEmbedFields
-                  ? (coverPath != null ? 'Info and cover saved' : 'Info saved')
-                  : 'Cover saved';
+              final saved = !doEmbedFields
+                  ? 'Cover saved'
+                  : coverPath != null
+                      ? 'Info and cover saved'
+                      : doCover && !_matchResults[i].coverFromFile
+                          ? 'Info saved'
+                          : 'Info saved, cover unchanged';
               _finish(
                   i,
                   summary,
@@ -563,9 +576,10 @@ class FileStateService with ChangeNotifier {
     }
   }
 
-  Future<void> addFiles(List<XFile> files, {SettingsService? settings}) async {
-    if (_isLoading) return;
-    _isAddingFiles = true;
+  Future<({int added, int withMetadata})> addFiles(List<XFile> files,
+      {SettingsService? settings}) async {
+    if (_isLoading) return (added: 0, withMetadata: 0);
+    _addJobs++;
     notifyListeners();
 
     // Expand any dropped directories to their contained video files
@@ -596,7 +610,8 @@ class FileStateService with ChangeNotifier {
         }
 
         // Keep both lists the same length at every step.
-        _inputFiles.add(MediaRecord(file.path));
+        final record = MediaRecord(file.path);
+        _inputFiles.add(record);
         _matchResults.add(MatchResult(newName: ""));
         filesAdded++;
         debugPrint("  Processing: ${p.basename(file.path)}");
@@ -604,8 +619,10 @@ class FileStateService with ChangeNotifier {
         try {
           final existing =
               await CoreBackend.readMetadata(file.path, settings: settings);
-          if (existing != null) {
-            _matchResults[_inputFiles.length - 1] = existing;
+          // Look the file up again: the list may have changed meanwhile.
+          final index = _inputFiles.indexOf(record);
+          if (existing != null && index >= 0) {
+            _matchResults[index] = existing;
             filesWithMetadata++;
             debugPrint("    ✓ Metadata found: ${existing.title}");
           } else {
@@ -619,21 +636,11 @@ class FileStateService with ChangeNotifier {
       debugPrint(
           "📊 Summary: Added $filesAdded files, $filesWithMetadata with metadata\n");
 
-      _lastAddResult = {
-        'added': filesAdded,
-        'withMetadata': filesWithMetadata,
-      };
+      return (added: filesAdded, withMetadata: filesWithMetadata);
     } finally {
-      _isAddingFiles = false;
+      _addJobs--;
       notifyListeners();
     }
-  }
-
-  Map<String, int>? _lastAddResult;
-  Map<String, int>? get lastAddResult => _lastAddResult;
-
-  void clearLastAddResult() {
-    _lastAddResult = null;
   }
 
   /// Extract covers in background for all files that don't have them yet
@@ -644,7 +651,10 @@ class FileStateService with ChangeNotifier {
       if (i >= _matchResults.length) break;
       final match = _matchResults[i];
       final record = _inputFiles[i];
-      if (match.coverBytes != null || record.isRenamed) continue;
+      // A search result brings its own poster; never cover it up with the
+      // picture that is in the file now.
+      final hasPoster = match.posterUrl?.isNotEmpty ?? false;
+      if (match.coverBytes != null || hasPoster || record.isRenamed) continue;
 
       try {
         final String filePath = record.currentPath;
@@ -658,7 +668,8 @@ class FileStateService with ChangeNotifier {
             i < _inputFiles.length &&
             identical(_inputFiles[i], record) &&
             identical(_matchResults[i], match)) {
-          _matchResults[i] = match.copyWith(coverBytes: coverBytes);
+          _matchResults[i] =
+              match.copyWith(coverBytes: coverBytes, coverFromFile: true);
           notifyListeners();
           debugPrint("    ✅ Cover extracted");
         } else if (coverBytes == null) {
@@ -670,12 +681,6 @@ class FileStateService with ChangeNotifier {
     }
 
     debugPrint("🖼️  Background cover extraction complete\n");
-  }
-
-  void setMatchResults(List<MatchResult> results) {
-    _matchResults.clear();
-    _matchResults.addAll(results);
-    notifyListeners();
   }
 
   void clearAll() {
@@ -694,6 +699,43 @@ class FileStateService with ChangeNotifier {
       notifyListeners();
     }
   }
+}
+
+/// One file for [FileStateService.searchAll], with the user's corrections.
+class SearchRequest {
+  final MediaRecord record;
+  final String? title;
+
+  /// 'movie' or 'episode'.
+  final String? type;
+  const SearchRequest(this.record, {this.title, this.type});
+}
+
+enum SearchOutcome { found, notFound, failed }
+
+class SearchSummary {
+  int found = 0;
+  int notFound = 0;
+  int failed = 0;
+
+  int get total => found + notFound + failed;
+
+  void add(SearchOutcome outcome) {
+    switch (outcome) {
+      case SearchOutcome.found:
+        found++;
+      case SearchOutcome.notFound:
+        notFound++;
+      case SearchOutcome.failed:
+        failed++;
+    }
+  }
+
+  String describe() => [
+        '$found of $total found',
+        if (notFound > 0) '$notFound without a match',
+        if (failed > 0) '$failed failed',
+      ].join(', ');
 }
 
 /// Counts from one Apply run, used for the summary message and statistics.

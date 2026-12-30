@@ -99,18 +99,25 @@ class WindowsInstaller implements UpdateInstaller {
     // them never need escaping. `$ErrorActionPreference = 'Stop'` turns
     // every non-terminating error into a terminating one, so the `catch`
     // block sees real problems instead of a silent half-update.
+    // Paths may contain apostrophes ("Ivan's Tools"), so double them.
+    String quote(String s) => "'${s.replaceAll("'", "''")}'";
+    final log = quote(logPath);
+    final source = quote(sourcePath);
+    final target = quote(targetPath);
+    final exe = quote(p.join(targetPath, exeBaseName));
+
     final script = '''
 \$ErrorActionPreference = 'Stop'
 
 function Log(\$msg) {
     "[\$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] \$msg" |
-        Out-File -Append -Encoding utf8 -FilePath '$logPath'
+        Out-File -Append -Encoding utf8 -FilePath $log
 }
 
 try {
     Log "=== MyMeta Update Started (PID $appPid) ==="
-    Log "Source: $sourcePath"
-    Log "Target: $targetPath"
+    Log ('Source: ' + $source)
+    Log ('Target: ' + $target)
 
     # Wait for the SPECIFIC running process to exit. Targeting by PID
     # avoids the false-positive where a stale or duplicate same-named
@@ -125,14 +132,21 @@ try {
     }
     Start-Sleep -Milliseconds 500
 
+    # robocopy skips files whose size and time match the installed ones, and
+    # the switches to change that differ between Windows versions. A fresh time
+    # makes sure every file is replaced, on every version.
+    \$now = Get-Date
+    Get-ChildItem -LiteralPath $source -Recurse -File -Force |
+        ForEach-Object { \$_.LastWriteTime = \$now }
+
     # Copy everything except UserData/. /R:5 /W:2 retries five times with a
     # 2-second wait, which covers the common case of an antivirus briefly
     # locking the new EXE. /NP /NJH /NJS suppress robocopy's chatter so the
     # log file stays readable.
     Log "Copying files..."
-    \$output = & robocopy '$sourcePath' '$targetPath' /E /XD UserData /R:5 /W:2 /NP /NJH /NJS 2>&1
+    \$output = & robocopy $source $target /E /XD UserData /R:5 /W:2 /NP /NJH /NJS 2>&1
     \$rc = \$LASTEXITCODE
-    \$output | Out-File -Append -Encoding utf8 -FilePath '$logPath'
+    \$output | Out-File -Append -Encoding utf8 -FilePath $log
     Log "Robocopy exit code: \$rc"
 
     # robocopy: 0..7 = success (no files copied / files copied / mismatches
@@ -144,7 +158,7 @@ try {
 
     Log "Restarting app..."
     Start-Sleep -Seconds 1
-    Start-Process -FilePath '$targetPath\\$exeBaseName' -WorkingDirectory '$targetPath'
+    Start-Process -FilePath $exe -WorkingDirectory $target
     Log "=== Update Complete ==="
 } catch {
     Log "FATAL: \$(\$_.Exception.Message)"
@@ -153,7 +167,9 @@ try {
 }
 ''';
 
-    await File(scriptPath).writeAsString(script);
+    // Windows PowerShell only reads a script as UTF-8 when it starts with a
+    // BOM; without it, paths like C:\Users\Jürgen are garbled.
+    await File(scriptPath).writeAsString('\uFEFF$script');
     debugPrint('📜 Update script: $scriptPath');
     debugPrint('📜 Update log:    $logPath');
     return scriptPath;

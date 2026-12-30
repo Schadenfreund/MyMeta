@@ -3,11 +3,10 @@ import 'package:flutter/scheduler.dart';
 import 'package:provider/provider.dart';
 import '../backend/match_result.dart';
 import '../backend/core_backend.dart';
+import '../backend/poster_search.dart';
 import '../services/settings_service.dart';
-import '../services/tmdb_service.dart';
-import '../services/omdb_service.dart';
 import '../core/app_log.dart';
-import '../services/anidb_service.dart';
+import 'media_type_toggle.dart';
 
 /// Shared provider dropdown used by all search/picker modals.
 /// Shows only providers that have a configured API key.
@@ -61,7 +60,10 @@ class CoverPickerModal extends StatefulWidget {
   final Function(String) onSelected;
   final String? initialSearchQuery;
   final bool isMovie;
-  final int? season; // when set, TMDB search returns season-specific posters
+
+  /// What the file is matched to, so the search looks at the same title.
+  final MatchResult? match;
+  final bool preferSeason; // season posters before show posters
 
   const CoverPickerModal({
     super.key,
@@ -70,7 +72,8 @@ class CoverPickerModal extends StatefulWidget {
     required this.onSelected,
     this.initialSearchQuery,
     this.isMovie = true,
-    this.season,
+    this.match,
+    this.preferSeason = false,
   });
 
   @override
@@ -91,7 +94,8 @@ class _CoverPickerModalState extends State<CoverPickerModal> {
     _currentPosters = List.from(widget.posterUrls);
     final settings = context.read<SettingsService>();
     _selectedSource =
-        SettingsService.resolveMetadataSource(settings.metadataSource, settings);
+        SettingsService.resolveMetadataSource(
+            widget.match?.source ?? settings.metadataSource, settings);
   }
 
   @override
@@ -105,55 +109,20 @@ class _CoverPickerModalState extends State<CoverPickerModal> {
     if (query.isEmpty) return;
 
     final settings = context.read<SettingsService>();
-    final apiKey = _selectedSource == 'tmdb'
-        ? settings.tmdbApiKey
-        : _selectedSource == 'omdb'
-            ? settings.omdbApiKey
-            : settings.anidbClientId;
+    final apiKey = settings.metadataKeyFor(_selectedSource);
     if (apiKey.isEmpty) return;
 
     setState(() => _isSearching = true);
 
     try {
-      List<String> posters = [];
-
-      if (_selectedSource == 'tmdb') {
-        final tmdb = TmdbService(apiKey);
-        if (widget.isMovie) {
-          final result = await tmdb.searchMovie(query, null);
-          if (result != null) posters = await tmdb.getMoviePosters(result['id'] as int);
-        } else {
-          final result = await tmdb.searchTV(query);
-          if (result != null) {
-            final tvId = result['id'] as int;
-            if (widget.season != null) {
-              // Season-specific gallery first; fall back to show-level posters
-              posters = await tmdb.getSeasonPosters(tvId, widget.season!);
-              if (posters.isEmpty) posters = await tmdb.getTVPosters(tvId);
-            } else {
-              posters = await tmdb.getTVPosters(tvId);
-            }
-          }
-        }
-      } else if (_selectedSource == 'omdb') {
-        final omdb = OmdbService(apiKey);
-        final results = widget.isMovie
-            ? await omdb.searchMovieAll(query, null)
-            : await omdb.searchSeriesAll(query);
-        posters = results
-            .map((r) => r['Poster'] as String?)
-            .where((p) => p != null && p != 'N/A')
-            .cast<String>()
-            .toList();
-      } else if (_selectedSource == 'anidb') {
-        final anidb = AnidbService(apiKey);
-        final results = await anidb.searchAnimeAll(query);
-        posters = results
-            .map((r) => r['poster_url'] as String?)
-            .where((p) => p != null && p.isNotEmpty)
-            .cast<String>()
-            .toList();
-      }
+      final posters = await PosterSearch.find(
+        source: _selectedSource,
+        apiKey: apiKey,
+        query: query,
+        isMovie: widget.isMovie,
+        match: widget.match,
+        preferSeason: widget.preferSeason,
+      );
 
       if (mounted) {
         setState(() {
@@ -339,12 +308,31 @@ class _CoverPickerModalState extends State<CoverPickerModal> {
 class SearchResultsPickerModal extends StatefulWidget {
   final List<MatchResult> searchResults;
   final MatchResult? currentResult;
-  final Function(MatchResult) onSelected;
+
+  /// Falls back to the current result's title.
+  final String? initialQuery;
+
+  /// 'movie' or 'episode'; the user can switch it.
+  final String type;
+  final int? season;
+  final int? episode;
+
+  /// Release year from the file name; used until another title is typed.
+  final int? year;
+
+  /// Called with the chosen result and the list it came from.
+  final void Function(MatchResult selected, List<MatchResult> results)
+      onSelected;
 
   const SearchResultsPickerModal({
     super.key,
     required this.searchResults,
     this.currentResult,
+    this.initialQuery,
+    required this.type,
+    this.season,
+    this.episode,
+    this.year,
     required this.onSelected,
   });
 
@@ -355,7 +343,10 @@ class SearchResultsPickerModal extends StatefulWidget {
 
 class _SearchResultsPickerModalState extends State<SearchResultsPickerModal> {
   late TextEditingController _searchController;
-  String _selectedSource = 'tmdb';
+  late String _selectedSource;
+  late String _type = widget.type;
+  late final String _initialQuery =
+      (widget.initialQuery ?? widget.currentResult?.title ?? '').trim();
   List<MatchResult> _currentResults = [];
   bool _isSearching = false;
   String? _errorMessage;
@@ -364,46 +355,19 @@ class _SearchResultsPickerModalState extends State<SearchResultsPickerModal> {
   void initState() {
     super.initState();
     _searchController =
-        TextEditingController(text: widget.currentResult?.title ?? '');
+        TextEditingController(text: _initialQuery);
     _currentResults = widget.searchResults;
-  }
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _initSource();
-  }
-
-  void _initSource() {
+    // Stay with the provider the shown results came from.
     final settings = context.read<SettingsService>();
-    final hasTmdb = settings.tmdbApiKey.isNotEmpty;
-    final hasOmdb = settings.omdbApiKey.isNotEmpty;
-    final hasAnidb = settings.anidbClientId.isNotEmpty;
-
-    // Detect source from existing results
-    if (_currentResults.isNotEmpty) {
-      if (_currentResults.first.imdbId != null &&
-          _currentResults.first.tmdbId == null &&
-          hasOmdb) {
-        _selectedSource = 'omdb';
-      } else if (_currentResults.first.tmdbId != null && hasTmdb) {
-        _selectedSource = 'tmdb';
-      } else if (hasAnidb) {
-        _selectedSource = 'anidb';
-      }
-    } else {
-      if (hasTmdb) {
-        _selectedSource = 'tmdb';
-      } else if (hasOmdb) {
-        _selectedSource = 'omdb';
-      } else if (hasAnidb) {
-        _selectedSource = 'anidb';
-      }
-
-      // Auto-search if no initial results
-      if (_currentResults.isEmpty) {
-        SchedulerBinding.instance.addPostFrameCallback((_) => _performSearch());
-      }
+    final cameFrom = _currentResults.firstOrNull?.source ??
+        widget.currentResult?.source ??
+        settings.metadataSource;
+    _selectedSource = SettingsService.resolveMetadataSource(cameFrom, settings);
+    if (_currentResults.isEmpty) {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _performSearch();
+      });
     }
   }
 
@@ -421,16 +385,8 @@ class _SearchResultsPickerModalState extends State<SearchResultsPickerModal> {
     }
 
     final settings = context.read<SettingsService>();
-    final isMovie = widget.currentResult?.type == 'movie';
-
-    String apiKey;
-    if (_selectedSource == 'tmdb') {
-      apiKey = settings.tmdbApiKey;
-    } else if (_selectedSource == 'omdb') {
-      apiKey = settings.omdbApiKey;
-    } else {
-      apiKey = settings.anidbClientId;
-    }
+    final isMovie = _type == 'movie';
+    final apiKey = settings.metadataKeyFor(_selectedSource);
 
     if (apiKey.isEmpty) {
       setState(() => _errorMessage = 'No API key for $_selectedSource');
@@ -445,14 +401,15 @@ class _SearchResultsPickerModalState extends State<SearchResultsPickerModal> {
     try {
       final results = await CoreBackend.searchMetadata(
         title: query,
-        year: null,
+        year: query == _initialQuery ? widget.year : null,
         isMovie: isMovie,
         source: _selectedSource,
         apiKey: apiKey,
-        season: widget.currentResult?.season,
-        episode: widget.currentResult?.episode,
-        episodeTitle: widget.currentResult?.episodeTitle,
+        season: isMovie ? null : widget.season,
+        episode: isMovie ? null : widget.episode,
+        useSeasonPoster: settings.useSeasonPoster,
       );
+      if (!mounted) return;
 
       setState(() {
         _currentResults = results;
@@ -460,7 +417,8 @@ class _SearchResultsPickerModalState extends State<SearchResultsPickerModal> {
         if (results.isEmpty) _errorMessage = 'No results found for "$query"';
       });
     } catch (e, st) {
-      AppLog.error('Cover search failed', e, st);
+      AppLog.error('Search failed', e, st);
+      if (!mounted) return;
       setState(() {
         _errorMessage = 'Search failed. Check your internet connection and '
             'API key (details in the log: Settings › Help & Logs).';
@@ -515,6 +473,15 @@ class _SearchResultsPickerModalState extends State<SearchResultsPickerModal> {
                             _performSearch();
                           },
                         ),
+                      const SizedBox(width: 10),
+                      MediaTypeToggle(
+                        value: _type,
+                        accentColor: settings.accentColor,
+                        onChanged: (type) {
+                          setState(() => _type = type);
+                          _performSearch();
+                        },
+                      ),
                       const SizedBox(width: 10),
                       // Search text field
                       Expanded(
@@ -585,7 +552,7 @@ class _SearchResultsPickerModalState extends State<SearchResultsPickerModal> {
                       child: CircularProgressIndicator(
                           color: settings.accentColor))
                   : _currentResults.isEmpty
-                      ? const Center(child: Text('No results found'))
+                      ? const Center(child: Text('Nothing to show'))
                       : ListView.separated(
                           padding: const EdgeInsets.all(12),
                           itemCount: _currentResults.length,
@@ -614,7 +581,7 @@ class _SearchResultsPickerModalState extends State<SearchResultsPickerModal> {
 
                             final subtitle = [
                               result.type == 'episode'
-                                  ? 'TV Show'
+                                  ? 'Series'
                                   : 'Movie',
                               if (result.year != null) '${result.year}',
                               if (result.rating != null)
@@ -665,8 +632,8 @@ class _SearchResultsPickerModalState extends State<SearchResultsPickerModal> {
                                       color: settings.accentColor)
                                   : const Icon(Icons.chevron_right),
                               onTap: () {
-                                widget.onSelected(result);
                                 Navigator.pop(context);
+                                widget.onSelected(result, _currentResults);
                               },
                             );
                           },
