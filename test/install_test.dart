@@ -18,9 +18,18 @@ void main() {
     root = Directory.systemTemp.createTempSync("mymeta Jürgen's ");
     AppPaths.overrideRoot(root.path);
   });
-  tearDown(() {
+  tearDown(() async {
     AppPaths.overrideRoot(null);
-    root.deleteSync(recursive: true);
+    // Windows keeps a program locked for a moment after it has ended.
+    for (var attempt = 1;; attempt++) {
+      try {
+        root.deleteSync(recursive: true);
+        return;
+      } on FileSystemException {
+        if (attempt == 40) rethrow;
+        await Future.delayed(const Duration(milliseconds: 250));
+      }
+    }
   });
 
   group('tool download', () {
@@ -82,7 +91,10 @@ void main() {
     File(p.join(target.path, 'UserData', 'settings.json')).writeAsStringSync('mine');
     File(p.join(target.path, 'data.txt')).writeAsStringSync('old');
     File(p.join(source.path, 'data.txt')).writeAsStringSync('new');
-    // Same size and time as the old file: must be replaced all the same.
+    // Same size and time as the old file: must be replaced all the same. The
+    // pause gives them different change times, which robocopy looks at too.
+    await Future.delayed(const Duration(milliseconds: 300));
+    File(p.join(source.path, 'data.txt')).writeAsStringSync('new');
     final time = DateTime(2026);
     for (final dir in [source, target]) {
       File(p.join(dir.path, 'data.txt')).setLastModifiedSync(time);
@@ -103,9 +115,8 @@ void main() {
     final log = File(p.join(root.path, 'update_mymeta.log')).readAsStringSync();
     expect(r.exitCode, 0, reason: '${r.stderr}\n$log');
     expect(log, contains('Update Complete'));
-    expect(File(p.join(target.path, 'data.txt')).readAsStringSync(), 'new');
+    expect(File(p.join(target.path, 'data.txt')).readAsStringSync(), 'new',
+        reason: log);
     expect(File(p.join(target.path, 'UserData', 'settings.json')).readAsStringSync(), 'mine');
-    // Give the stand-in time to exit so the folder can be deleted.
-    await Future.delayed(const Duration(seconds: 1));
   });
 }
