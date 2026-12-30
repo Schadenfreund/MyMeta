@@ -197,7 +197,10 @@ class ToolDownloaderService {
     }
   }
 
-  /// Extract a ZIP file with PowerShell.
+  /// Extracts a ZIP file with .NET, called through Windows PowerShell.
+  ///
+  /// Not with Expand-Archive: when MyMeta is started from PowerShell 7, Windows
+  /// PowerShell inherits its module path, loads the wrong version and fails.
   static Future<void> _extractZip(String zipPath, String targetDir) async {
     String quote(String s) => "'${s.replaceAll("'", "''")}'";
     final result = await ToolRunner.run(
@@ -207,9 +210,10 @@ class ToolDownloaderService {
           '-NonInteractive',
           '-Command',
           '\$ErrorActionPreference = "Stop"; '
-              '\$ProgressPreference = "SilentlyContinue"; '
-              'Expand-Archive -LiteralPath ${quote(zipPath)} '
-              '-DestinationPath ${quote(targetDir)} -Force',
+              '[void][Reflection.Assembly]::LoadWithPartialName('
+              '"System.IO.Compression.FileSystem"); '
+              '[IO.Compression.ZipFile]::ExtractToDirectory('
+              '${quote(zipPath)}, ${quote(targetDir)})',
         ],
         timeout: _extractTimeout);
     if (!result.ok) {

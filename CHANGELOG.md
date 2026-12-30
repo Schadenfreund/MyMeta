@@ -32,6 +32,7 @@ Searching many files at once is now reliable, and you decide what is a movie and
 ### Tools and updates
 
 - **A failed tool download never removes the version you have.** Downloads also need far less memory.
+- Installing tools also works when MyMeta was started from PowerShell 7.
 - **Updates are only installed when their checksum could be verified**, and work in folders with apostrophes or special characters in their name.
 - Reading and resizing covers has a time limit, so a damaged file can't block MyMeta.
 - API keys no longer appear in the log.
