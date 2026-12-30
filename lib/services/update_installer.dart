@@ -132,14 +132,19 @@ try {
     }
     Start-Sleep -Milliseconds 500
 
-    # Copy everything except UserData/, also files that look unchanged
-    # (/IS /IT), so the result is always exactly the new version.
-    # /R:5 /W:2 retries five times with a
+    # robocopy skips files whose size and time match the installed ones, and
+    # the switches to change that differ between Windows versions. A fresh time
+    # makes sure every file is replaced, on every version.
+    \$now = Get-Date
+    Get-ChildItem -LiteralPath $source -Recurse -File -Force |
+        ForEach-Object { \$_.LastWriteTime = \$now }
+
+    # Copy everything except UserData/. /R:5 /W:2 retries five times with a
     # 2-second wait, which covers the common case of an antivirus briefly
     # locking the new EXE. /NP /NJH /NJS suppress robocopy's chatter so the
     # log file stays readable.
     Log "Copying files..."
-    \$output = & robocopy $source $target /E /IS /IT /XD UserData /R:5 /W:2 /NP /NJH /NJS 2>&1
+    \$output = & robocopy $source $target /E /XD UserData /R:5 /W:2 /NP /NJH /NJS 2>&1
     \$rc = \$LASTEXITCODE
     \$output | Out-File -Append -Encoding utf8 -FilePath $log
     Log "Robocopy exit code: \$rc"
