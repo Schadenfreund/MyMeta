@@ -4,10 +4,11 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import '../services/settings_service.dart';
 import '../services/tool_resolver.dart';
+import '../core/tool_runner.dart';
 import 'windows_thumbnail.dart';
 
 /// Helper class for extracting cover art from media files
-/// Uses format-specific fast tools: mkvextract (MKV), AtomicParsley (MP4), FFmpeg (fallback)
+/// Windows thumbnail cache first, then AtomicParsley (MP4), then FFmpeg.
 class CoverExtractor {
   /// Extract cover art as bytes - format-specific fast extraction
   static Future<Uint8List?> extractCoverBytes(
@@ -22,7 +23,8 @@ class CoverExtractor {
 
     // First try Windows Shell thumbnail (instant - uses Windows cache)
     try {
-      bytes = await WindowsThumbnail.getThumbnail(filePath, size: 256);
+      bytes = await WindowsThumbnail.getThumbnail(filePath, size: 256)
+          .timeout(const Duration(seconds: 15));
       if (bytes != null) {
         debugPrint('  ⚡ Got thumbnail from Windows Shell cache (instant)');
         return bytes;
@@ -32,10 +34,7 @@ class CoverExtractor {
     }
 
     // Try format-specific fast tools
-    if (ext == '.mkv') {
-      bytes = await _extractMkvCover(filePath, settings);
-      if (bytes != null) return bytes;
-    } else if (ext == '.mp4' || ext == '.m4v') {
+    if (ext == '.mp4' || ext == '.m4v') {
       bytes = await _extractMp4Cover(filePath, settings);
       if (bytes != null) return bytes;
     }
@@ -46,57 +45,6 @@ class CoverExtractor {
 
     debugPrint('⚠️  Unable to extract cover art from ${p.basename(filePath)}');
     return null;
-  }
-
-  /// Extract cover from MKV - tries mkvextract first, FFmpeg fallback
-  static Future<Uint8List?> _extractMkvCover(
-    String filePath,
-    SettingsService? settings,
-  ) async {
-    // Try mkvextract for instant extraction of last video track (usually cover)
-    final bytes = await _tryMkvextractTracks(filePath, settings);
-    if (bytes != null) return bytes;
-
-    // If mkvextract not available or failed, skip straight to FFmpeg first frame
-    // (the attachment method doesn't work for most MKV covers)
-    return null; // Will fall back to main FFmpeg extraction
-  }
-
-  /// Try extracting cover using FFmpeg directly to memory (fastest - no temp files)
-  static Future<Uint8List?> _tryMkvextractTracks(
-    String filePath,
-    SettingsService? settings,
-  ) async {
-    // Use FFmpeg to extract attached pic stream directly to stdout (memory)
-    // This is fastest - no temp files, no disk I/O
-    String? ffmpegPath = await _getFFmpegPath(settings);
-    if (ffmpegPath == null) return null;
-
-    debugPrint('  ⚡ Extracting cover directly to memory (no temp files)...');
-
-    try {
-      // Extract attached picture stream directly to stdout
-      var result = await Process.run(
-        ffmpegPath,
-        [
-          '-i', filePath,
-          '-map', '0:v',
-          '-map', '-0:V', // Exclude main video, keep only attached pics
-          '-c', 'copy',
-          '-f', 'image2pipe',
-          '-', // Output to stdout
-        ],
-        stdoutEncoding: null, // Get raw bytes
-      );
-
-      if (result.exitCode == 0) {
-        return _validateImageBytes(result.stdout, 'direct memory (instant)');
-      }
-      return null;
-    } catch (e) {
-      debugPrint('  ⚠️  Direct-memory extraction failed: $e');
-      return null;
-    }
   }
 
   /// Extract cover from MP4 using AtomicParsley (fast)
@@ -119,16 +67,18 @@ class CoverExtractor {
       final baseName = p.basenameWithoutExtension(filePath);
       final artworkPath = p.join(fileDir, '${baseName}_artwork_1.jpg');
       final artworkFile = File(artworkPath);
+      // Never overwrite (or clean up) a picture that belongs to the user.
+      if (artworkFile.existsSync()) return null;
 
       try {
         // Extract artwork
-        var result = await Process.run(
+        var result = await ToolRunner.run(
           atomicParsleyPath,
           [
             filePath,
             '--extractPix',
           ],
-          runInShell: true,
+          timeout: ToolRunner.imageTimeout,
         );
 
         if (result.exitCode == 0 && artworkFile.existsSync()) {
@@ -185,7 +135,7 @@ class CoverExtractor {
   static Future<Uint8List?> _tryExtractAttachment(
       String ffmpegPath, String filePath) async {
     try {
-      var result = await Process.run(
+      var result = await ToolRunner.run(
         ffmpegPath,
         [
           '-i', filePath,
@@ -195,10 +145,10 @@ class CoverExtractor {
           '-f', 'image2pipe',
           '-',
         ],
-        stdoutEncoding: null,
+        timeout: ToolRunner.imageTimeout,
       );
 
-      return _validateImageBytes(result.stdout, 'FFmpeg attachment');
+      return _validateImageBytes(result.stdoutBytes, 'FFmpeg attachment');
     } catch (e) {
       debugPrint('  ⚠️  FFmpeg attachment extract failed: $e');
       return null;
@@ -210,14 +160,14 @@ class CoverExtractor {
       String ffmpegPath, String filePath) async {
     try {
       // First, count video streams
-      var probe = await Process.run(
+      var probe = await ToolRunner.run(
         ffmpegPath,
         ['-i', filePath, '-hide_banner'],
-        runInShell: true,
+        timeout: ToolRunner.imageTimeout,
       );
 
       // Look for "Stream #0:X: Video:" lines in stderr
-      String output = probe.stderr.toString();
+      String output = probe.stderr;
       final videoStreamMatches =
           RegExp(r'Stream #0:(\d+).*: Video:').allMatches(output);
 
@@ -225,7 +175,7 @@ class CoverExtractor {
         // Get last video stream index
         final lastStreamIndex = videoStreamMatches.last.group(1);
 
-        var result = await Process.run(
+        var result = await ToolRunner.run(
           ffmpegPath,
           [
             '-i',
@@ -240,10 +190,10 @@ class CoverExtractor {
             '1',
             '-',
           ],
-          stdoutEncoding: null,
+          timeout: ToolRunner.imageTimeout,
         );
 
-        return _validateImageBytes(result.stdout, 'FFmpeg last stream');
+        return _validateImageBytes(result.stdoutBytes, 'FFmpeg last stream');
       }
     } catch (e) {
       debugPrint('  ⚠️  FFmpeg last-stream extract failed: $e');
@@ -256,7 +206,7 @@ class CoverExtractor {
   static Future<Uint8List?> _tryExtractFirstFrame(
       String ffmpegPath, String filePath) async {
     try {
-      var result = await Process.run(
+      var result = await ToolRunner.run(
         ffmpegPath,
         [
           '-i', filePath,
@@ -266,10 +216,10 @@ class CoverExtractor {
           '-f', 'image2pipe',
           '-',
         ],
-        stdoutEncoding: null,
+        timeout: ToolRunner.imageTimeout,
       );
 
-      return _validateImageBytes(result.stdout, 'FFmpeg first frame');
+      return _validateImageBytes(result.stdoutBytes, 'FFmpeg first frame');
     } catch (e) {
       debugPrint('  ⚠️  FFmpeg first-frame extract failed: $e');
       return null;
@@ -277,10 +227,8 @@ class CoverExtractor {
   }
 
   /// Validate that bytes are a valid image
-  static Uint8List? _validateImageBytes(dynamic stdout, String method) {
-    if (stdout is List<int>) {
-      final bytes = Uint8List.fromList(stdout);
-
+  static Uint8List? _validateImageBytes(Uint8List? bytes, String method) {
+    if (bytes != null) {
       // Check for valid image headers
       if (bytes.length > 1000) {
         bool isJpeg = bytes[0] == 0xFF && bytes[1] == 0xD8;

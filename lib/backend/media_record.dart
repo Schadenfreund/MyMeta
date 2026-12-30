@@ -26,7 +26,6 @@ class MediaRecord {
   final String fullFilePath;
   final String fileName;
   late ParsedMetadata metadata;
-  String? formattedTitle; // To store the result
 
   /// Where the file is after Apply. Set as soon as the file has been
   /// processed (even if embedding then failed) so the app always knows the
@@ -37,6 +36,9 @@ class MediaRecord {
   /// Outcome of the last Apply, or `null` if never applied.
   ApplyOutcome? outcome;
 
+  /// True while the match comes from "Search all" and wasn't picked by hand.
+  bool autoMatched = false;
+
   /// Current location on disk.
   String get currentPath => renamedPath ?? fullFilePath;
 
@@ -44,22 +46,23 @@ class MediaRecord {
     _analyze();
   }
 
-  // Constructor with title/season/episode overrides for search
+  /// Same file, with values the user corrected before searching.
   MediaRecord.withOverrides(
     this.fullFilePath, {
     String? title,
     int? season,
     int? episode,
+    String? type,
   }) : fileName = p.basename(fullFilePath) {
     _analyze();
     // Override specific fields after parsing
-    if (title != null || season != null || episode != null) {
+    if (title != null || season != null || episode != null || type != null) {
       metadata = ParsedMetadata(
         title: title ?? metadata.title,
         year: metadata.year,
         season: season ?? metadata.season,
         episode: episode ?? metadata.episode,
-        type: metadata.type,
+        type: type ?? metadata.type,
         container: metadata.container,
       );
     }

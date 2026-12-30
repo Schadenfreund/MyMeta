@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -113,5 +114,56 @@ void main() {
       expect(find.text('Apply all'), findsOneWidget);
       expect(find.textContaining('open in another program'), findsOneWidget);
     });
+  }
+
+  testWidgets('a search keeps running when the user switches tabs',
+      (tester) async {
+    final settings = SettingsService();
+    await tester.runAsync(() => settings.setTmdbApiKey('key'));
+    final files = _SlowSearch();
+    for (final name in ['A.2001.mkv', 'B.2002.mkv']) {
+      files.inputFiles.add(MediaRecord('${root.path}/$name'));
+      files.matchResults.add(MatchResult(newName: ''));
+    }
+    final tabs = TabController(length: 3, vsync: tester);
+    addTearDown(tabs.dispose);
+    await pump(
+        tester,
+        TabBarView(
+            controller: tabs,
+            children: const [RenamerPage(), Text('two'), Text('three')]),
+        settings: settings,
+        files: files);
+
+    await tester.tap(find.text('Search all'));
+    await tester.pumpAndSettle();
+    expect(find.text('Movie'), findsWidgets);
+    expect(find.text('Series'), findsWidgets);
+    await tester.tap(find.text('Search 2 files'));
+    await tester.pump(const Duration(seconds: 1));
+    expect(files.requests, 2);
+
+    tabs.index = 2;
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    files.done.complete();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('2 of 2 found'), findsOneWidget);
+    await tester.pumpAndSettle(const Duration(seconds: 5));
+  });
+}
+
+class _SlowSearch extends FileStateService {
+  final done = Completer<void>();
+  int requests = 0;
+
+  @override
+  Future<SearchSummary> searchAll(
+      List<SearchRequest> requests, SettingsService settings,
+      {String? source}) async {
+    this.requests = requests.length;
+    await done.future;
+    return SearchSummary()..found = requests.length;
   }
 }

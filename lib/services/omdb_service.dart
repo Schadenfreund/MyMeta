@@ -8,23 +8,6 @@ class OmdbService {
 
   OmdbService(this.apiKey);
 
-  Future<Map<String, dynamic>?> searchMovie(String query, int? year) async {
-    var uri = Uri.parse('$_baseUrl/?apikey=$apiKey&s=$query&type=movie');
-    if (year != null) {
-      uri = uri.replace(
-          queryParameters: {...uri.queryParameters, 'y': year.toString()});
-    }
-
-    final data = await ApiClient.getJson(uri);
-
-    if (data == null || data['Response'] == 'False') return null;
-
-    final List results = data['Search'] ?? [];
-    if (results.isEmpty) return null;
-
-    return results[0];
-  }
-
   Future<Map<String, dynamic>?> getMovieDetails(String imdbId) async {
     final uri = Uri.parse('$_baseUrl/?apikey=$apiKey&i=$imdbId&plot=full');
     final data = await ApiClient.getJson(uri);
@@ -35,7 +18,7 @@ class OmdbService {
 
   Future<List<Map<String, dynamic>>> searchMovieAll(String query, int? year,
       {int limit = SearchConfig.maxSearchResults}) async {
-    var uri = Uri.parse('$_baseUrl/?apikey=$apiKey&s=$query&type=movie');
+    var uri = Uri.parse('$_baseUrl/?apikey=$apiKey&s=${Uri.encodeQueryComponent(query)}&type=movie');
     if (year != null) {
       uri = uri.replace(
           queryParameters: {...uri.queryParameters, 'y': year.toString()});
@@ -49,21 +32,9 @@ class OmdbService {
     return results.cast<Map<String, dynamic>>();
   }
 
-  Future<Map<String, dynamic>?> searchSeries(String query) async {
-    final uri = Uri.parse('$_baseUrl/?apikey=$apiKey&s=$query&type=series');
-    final data = await ApiClient.getJson(uri);
-
-    if (data == null || data['Response'] == 'False') return null;
-
-    final List results = data['Search'] ?? [];
-    if (results.isEmpty) return null;
-
-    return results[0];
-  }
-
   Future<List<Map<String, dynamic>>> searchSeriesAll(String query,
       {int limit = SearchConfig.maxSearchResults}) async {
-    final uri = Uri.parse('$_baseUrl/?apikey=$apiKey&s=$query&type=series');
+    final uri = Uri.parse('$_baseUrl/?apikey=$apiKey&s=${Uri.encodeQueryComponent(query)}&type=series');
     final data = await ApiClient.getJson(uri);
 
     if (data == null || data['Response'] == 'False') return [];

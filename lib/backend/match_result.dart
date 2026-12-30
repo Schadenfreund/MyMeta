@@ -5,6 +5,10 @@ class MatchResult {
   String? posterUrl; // Keep for online images
   Uint8List? coverBytes; // In-memory cover art
 
+  /// [coverBytes] is a small preview of what the file already contains. It is
+  /// shown, but never written back over the original.
+  bool coverFromFile;
+
   // Basic Metadata
   String? title;
   int? year;
@@ -33,13 +37,11 @@ class MatchResult {
   // Search results for re-matching
   List<MatchResult>? searchResults; // List of alternative matches from last search
 
-  // Cached poster path - tracks where resized poster is stored locally
-  String? cachedPosterPath; // Path to resized cached poster in UserData/CachedPosters/
-
   MatchResult({
     required this.newName,
     this.posterUrl,
     this.coverBytes,
+    this.coverFromFile = false,
     this.title,
     this.year,
     this.season,
@@ -58,8 +60,17 @@ class MatchResult {
     this.tmdbId,
     this.alternativePosterUrls,
     this.searchResults,
-    this.cachedPosterPath,
   });
+
+  /// Provider this match came from, or `null` for info read from a file.
+  String? get source {
+    if (tmdbId != null) return 'tmdb';
+    if (imdbId != null) return 'omdb';
+    final host = Uri.tryParse(posterUrl ?? '')?.host ?? '';
+    return host.contains('anidb') || host.contains('myanimelist')
+        ? 'anidb'
+        : null;
+  }
 
   /// Creates a copy of this MatchResult with the given fields replaced.
   /// This ensures all fields are properly preserved during copy operations.
@@ -67,6 +78,7 @@ class MatchResult {
     String? newName,
     String? posterUrl,
     Uint8List? coverBytes,
+    bool? coverFromFile,
     String? title,
     int? year,
     int? season,
@@ -85,7 +97,6 @@ class MatchResult {
     int? tmdbId,
     List<String>? alternativePosterUrls,
     List<MatchResult>? searchResults,
-    String? cachedPosterPath,
     // Use special markers for nullable fields that should be explicitly set to null
     bool clearPosterUrl = false,
     bool clearCoverBytes = false,
@@ -95,12 +106,13 @@ class MatchResult {
     bool clearStudio = false,
     bool clearImdbId = false,
     bool clearEpisodeTitle = false,
-    bool clearCachedPosterPath = false,
   }) {
     return MatchResult(
       newName: newName ?? this.newName,
       posterUrl: clearPosterUrl ? null : (posterUrl ?? this.posterUrl),
       coverBytes: clearCoverBytes ? null : (coverBytes ?? this.coverBytes),
+      coverFromFile: coverFromFile ??
+          (coverBytes == null && !clearCoverBytes && this.coverFromFile),
       title: title ?? this.title,
       year: year ?? this.year,
       season: season ?? this.season,
@@ -122,9 +134,6 @@ class MatchResult {
       alternativePosterUrls:
           alternativePosterUrls ?? this.alternativePosterUrls,
       searchResults: searchResults ?? this.searchResults,
-      cachedPosterPath: clearCachedPosterPath
-          ? null
-          : (cachedPosterPath ?? this.cachedPosterPath),
     );
   }
 }

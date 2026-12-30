@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
+import 'filename_parser.dart';
 import 'media_record.dart';
 import 'match_result.dart';
 import '../services/tmdb_service.dart';
@@ -13,17 +14,54 @@ import '../utils/cover_extractor.dart';
 import '../core/tool_runner.dart';
 
 class CoreBackend {
+  /// Fills `{placeholders}` in [template]. Missing values leave no trace:
+  /// "{movie_name} ({year})" without a year becomes "Name", not "Name ()".
   static String createFormattedTitle(
     String template,
     Map<String, dynamic> context,
   ) {
-    // Basic substitution: {series_name}, {year}, {season_number}, {episode_number}, {episode_title}
-    String result = template;
+    var result = template;
+    var hasGap = false;
     context.forEach((key, value) {
-      String replacement = value?.toString() ?? "{None}";
-      result = result.replaceAll('{$key}', replacement);
+      final text = value?.toString() ?? '';
+      if (text.isEmpty && result.contains('{$key}')) hasGap = true;
+      result = result.replaceAll('{$key}', text);
     });
-    return result;
+    if (!hasGap) return result;
+    return result
+        .replaceAll(RegExp(r'\(\s*\)|\[\s*\]'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceAll(RegExp(r'( -)+(?= - )'), '')
+        .replaceAll(RegExp(r'^[\s\-]+|[\s\-]+$'), '');
+  }
+
+  /// File name for [match] in the user's naming format. [extension] may be
+  /// given with or without the leading dot.
+  static String formatFileName(
+    MatchResult match, {
+    required String extension,
+    required String seriesFormat,
+    required String movieFormat,
+    int seasonDigits = 2,
+    int episodeDigits = 2,
+  }) {
+    final isEpisode = match.type == 'episode';
+    final name = createFormattedTitle(
+      isEpisode ? seriesFormat : movieFormat,
+      isEpisode
+          ? {
+              'series_name': match.title,
+              'year': match.year,
+              'season_number':
+                  '${match.season ?? 0}'.padLeft(seasonDigits, '0'),
+              'episode_number':
+                  '${match.episode ?? 0}'.padLeft(episodeDigits, '0'),
+              'episode_title': match.episodeTitle,
+            }
+          : {'movie_name': match.title, 'year': match.year},
+    );
+    final ext = extension.replaceFirst('.', '');
+    return ext.isEmpty ? name : '$name.$ext';
   }
 
   /// Centralized metadata search method
@@ -38,8 +76,6 @@ class CoreBackend {
     int? season, // For TV shows - preserved from original file
     int? episode, // For TV shows - preserved from original file
     String? episodeTitle, // For TV shows - preserved from original file
-    bool fetchAllEpisodes =
-        false, // If true, fetches all episode details (no rate limit)
     bool useSeasonPoster = false, // TMDB only: prefer season poster over show poster
   }) async {
     // Validation: Ensure required parameters are valid
@@ -68,7 +104,8 @@ class CoreBackend {
           // Search for movies and fetch full details for each
           final allResults = await tmdb.searchMovieAll(title, year);
 
-          for (var result in allResults) {
+          // Look up every candidate at once; order is kept.
+          final found = await Future.wait(allResults.map<Future<MatchResult?>>((result) async {
             int? movieId = result['id'];
 
             // Basic info from search
@@ -110,8 +147,7 @@ class CoreBackend {
               }
             }
 
-            results.add(
-              MatchResult(
+            return MatchResult(
                 newName: result['title'] ?? 'Unknown',
                 posterUrl: posterUrl,
                 title: result['title'],
@@ -128,15 +164,19 @@ class CoreBackend {
                 contentRating: contentRating,
                 runtime: runtime,
                 tmdbId: movieId,
-                alternativePosterUrls: alternativePosters,
-              ),
-            );
-          }
+                alternativePosterUrls: {
+                  if (posterUrl != null) posterUrl,
+                  ...?alternativePosters,
+                }.toList(),
+              );
+          }));
+          results.addAll(found.whereType<MatchResult>());
         } else {
           // Search for TV shows and fetch full details for each
           final allResults = await tmdb.searchTVAll(title);
 
-          for (var result in allResults) {
+          // Look up every candidate at once; order is kept.
+          final found = await Future.wait(allResults.map<Future<MatchResult?>>((result) async {
             int? tvId = result['id'];
 
             // Basic info from search
@@ -216,18 +256,18 @@ class CoreBackend {
                       debugPrint(
                         '⚠️ Show "${result['name']}" doesn\'t have S${season}E${episode} - skipping',
                       );
-                      continue; // Skip this show - it doesn't have this episode
+                      return null; // Skip this show - it doesn't have this episode
                     }
                   } catch (e) {
                     debugPrint(
                       'Error fetching episode details: $e - skipping show',
                     );
-                    continue; // Skip on error too
+                    return null; // Skip on error too
                   }
                 }
               } catch (e) {
                 debugPrint('Error fetching TV details for ID $tvId: $e');
-                continue; // Skip this result
+                return null; // Skip this result
               }
             }
 
@@ -241,8 +281,7 @@ class CoreBackend {
             debugPrint('   Content Rating: $contentRating');
             debugPrint('   Genres: ${genres?.join(", ") ?? "null"}');
 
-            results.add(
-              MatchResult(
+            return MatchResult(
                 newName: result['name'] ?? 'Unknown',
                 posterUrl: posterUrl,
                 title: result['name'],
@@ -260,10 +299,13 @@ class CoreBackend {
                 rating: rating,
                 contentRating: contentRating,
                 tmdbId: tvId,
-                alternativePosterUrls: alternativePosters,
-              ),
-            );
-          }
+                alternativePosterUrls: {
+                  if (posterUrl != null) posterUrl,
+                  ...?alternativePosters,
+                }.toList(),
+              );
+          }));
+          results.addAll(found.whereType<MatchResult>());
         }
       } else if (source == 'omdb') {
         final omdb = OmdbService(apiKey);
@@ -588,155 +630,45 @@ class CoreBackend {
     return results;
   }
 
-  /// Batch match multiple media records to metadata
-  /// Now uses centralized searchMetadata for consistency
-  static Future<List<MatchResult>> matchTitles(
-    List<MediaRecord> records, {
-    required String seriesFormat,
-    required String movieFormat,
-    String? tmdbApiKey,
-    String? omdbApiKey,
-    String? anidbClientId,
-    String metadataSource = 'tmdb',
-    bool useSeasonPoster = false,
-    int episodeDigits = 2,
-    int seasonDigits = 2,
+  /// Best match for one file, with its new name, or `null` when nothing was
+  /// found. [source] falls back to any provider that has a key.
+  ///
+  /// Throws when the search itself failed (e.g. no connection), so callers can
+  /// tell that apart from "no match".
+  static Future<MatchResult?> matchRecord(
+    MediaRecord record,
+    SettingsService settings, {
+    String? source,
   }) async {
-    List<MatchResult> results = [];
+    final title = record.title;
+    if (title == null || title.isEmpty) return null;
 
-    // Determine which API source to use
-    // Try preferred source first, then fallback to any available
-    String? activeSource;
-    String? activeApiKey;
-
-    // Try user's preferred source first
-    if (metadataSource == 'tmdb' &&
-        tmdbApiKey != null &&
-        tmdbApiKey.isNotEmpty) {
-      activeSource = 'tmdb';
-      activeApiKey = tmdbApiKey;
-    } else if (metadataSource == 'omdb' &&
-        omdbApiKey != null &&
-        omdbApiKey.isNotEmpty) {
-      activeSource = 'omdb';
-      activeApiKey = omdbApiKey;
-    } else if (metadataSource == 'anidb' &&
-        anidbClientId != null &&
-        anidbClientId.isNotEmpty) {
-      activeSource = 'anidb';
-      activeApiKey = anidbClientId;
-    }
-
-    // Fallback to any available API if preferred source isn't configured
-    if (activeSource == null) {
-      if (tmdbApiKey != null && tmdbApiKey.isNotEmpty) {
-        activeSource = 'tmdb';
-        activeApiKey = tmdbApiKey;
-        debugPrint(
-            '⚠️ Preferred source "$metadataSource" not configured, using TMDB instead');
-      } else if (omdbApiKey != null && omdbApiKey.isNotEmpty) {
-        activeSource = 'omdb';
-        activeApiKey = omdbApiKey;
-        debugPrint(
-            '⚠️ Preferred source "$metadataSource" not configured, using OMDb instead');
-      } else if (anidbClientId != null && anidbClientId.isNotEmpty) {
-        activeSource = 'anidb';
-        activeApiKey = anidbClientId;
-        debugPrint(
-            '⚠️ Preferred source "$metadataSource" not configured, using AniDB instead');
-      }
-    }
-
-    if (activeSource == null || activeApiKey == null) {
-      debugPrint('⚠️ No API keys configured for batch matching');
-      return results;
-    }
-
-    debugPrint('📦 Batch matching ${records.length} files using $activeSource');
-
-    for (var record in records) {
-      try {
-        if (record.title == null) {
-          debugPrint('⚠️ Skipping record with no title');
-          continue;
-        }
-
-        // Use centralized search to get comprehensive metadata
-        final searchResults = await searchMetadata(
-          title: record.title!,
-          year: record.year,
-          isMovie: record.type == 'movie',
-          source: activeSource,
-          apiKey: activeApiKey,
-          season: record.season,
-          episode: record.episode,
-          episodeTitle: null, // Will be fetched for the matched show
-          useSeasonPoster: useSeasonPoster,
-        );
-
-        if (searchResults.isEmpty) {
-          debugPrint('⚠️ No results found for: ${record.title}');
-          continue;
-        }
-
-        // Take the first result as the best match
-        final bestMatch = searchResults.first;
-
-        // Create formatted filename
-        String format = record.type == 'episode' ? seriesFormat : movieFormat;
-        Map<String, dynamic> context;
-
-        if (record.type == 'episode') {
-          context = {
-            "series_name": bestMatch.title,
-            "year": bestMatch.year,
-            "season_number": record.season?.toString().padLeft(seasonDigits, '0'),
-            "episode_number": record.episode?.toString().padLeft(episodeDigits, '0'),
-            "episode_title": bestMatch.episodeTitle ?? "Title",
-          };
-        } else {
-          context = {"movie_name": bestMatch.title, "year": bestMatch.year};
-        }
-
-        // Create the final match result with formatted name and all search results
-        results.add(
-          MatchResult(
-            newName:
-                "${createFormattedTitle(format, context)}.${record.container}",
-            posterUrl: bestMatch.posterUrl,
-            title: bestMatch.title,
-            year: bestMatch.year,
-            season: bestMatch.season,
-            episode: bestMatch.episode,
-            episodeTitle: bestMatch.episodeTitle,
-            type: bestMatch.type,
-            description: bestMatch.description,
-            genres: bestMatch.genres,
-            director: bestMatch.director,
-            actors: bestMatch.actors,
-            rating: bestMatch.rating,
-            contentRating: bestMatch.contentRating,
-            runtime: bestMatch.runtime,
-            studio: bestMatch.studio,
-            tmdbId: bestMatch.tmdbId,
-            imdbId: bestMatch.imdbId,
-            alternativePosterUrls: bestMatch.alternativePosterUrls,
-            searchResults: searchResults, // All results for fix match modal
-            coverBytes: null, // Will be downloaded separately if needed
-          ),
-        );
-
-        debugPrint('✅ Matched: ${record.title} -> ${bestMatch.title}');
-      } catch (e) {
-        debugPrint('❌ Error matching ${record.title}: $e');
-        // Continue with next record instead of failing entire batch
-      }
-    }
-
-    debugPrint(
-      '📦 Batch matching complete: ${results.length}/${records.length} matched',
+    final activeSource = SettingsService.resolveMetadataSource(
+        source ?? settings.metadataSource, settings);
+    final results = await searchMetadata(
+      title: title,
+      year: record.year,
+      isMovie: record.type == 'movie',
+      source: activeSource,
+      apiKey: settings.metadataKeyFor(activeSource),
+      season: record.season,
+      episode: record.episode,
+      useSeasonPoster: settings.useSeasonPoster,
     );
-    return results;
+    if (results.isEmpty) return null;
+
+    final best = results.first;
+    return best.copyWith(
+      newName: formatFileName(
+        best,
+        extension: record.container,
+        seriesFormat: settings.seriesFormat,
+        movieFormat: settings.movieFormat,
+        seasonDigits: settings.seasonDigits,
+        episodeDigits: settings.episodeDigits,
+      ),
+      searchResults: results,
+    );
   }
 
   /// Read existing metadata from a media file using FFprobe
@@ -823,7 +755,8 @@ class CoreBackend {
           tags['date_released'];
       int? year;
       if (yearStr != null) {
-        year = int.tryParse(yearStr.toString().substring(0, 4));
+        year = int.tryParse(
+            RegExp(r'\d{4}').firstMatch(yearStr)?.group(0) ?? '');
       }
 
       String? description = tags['comment'] ??
@@ -869,6 +802,7 @@ class CoreBackend {
           tags['SEASON_NUMBER'] ??
           tags['season'] ??
           tags['SEASON'] ??
+          tags['SEASON/PART_NUMBER'] ?? // written by MyMeta
           tags['PART'] ??
           tags['part'];
       int? season;
@@ -883,6 +817,7 @@ class CoreBackend {
           tags['EPISODE'] ??
           tags['EPISODE_NUMBER'] ??
           tags['episode_number'] ??
+          tags['EPISODE/PART_NUMBER'] ?? // written by MyMeta
           tags['PART_NUMBER'] ??
           tags['part_number'] ??
           tags['track'] ?? // Sometimes stored as track
@@ -894,18 +829,17 @@ class CoreBackend {
 
       String? episodeTitle = tags['episode_id'] ??
           tags['EPISODE_ID'] ??
+          tags['EPISODE/TITLE'] ?? // written by MyMeta
           tags['subtitle'] ??
           tags['SUBTITLE'];
 
       // SMART PARSING: Check if TITLE contains episode pattern (S##E##)
       // This prevents duplication when TITLE is already formatted
-      if (title != null && title.contains(RegExp(r'[Ss]\d{1,2}[Ee]\d{1,2}'))) {
+      if (title != null && FilenameParser.episodeCode.hasMatch(title)) {
         debugPrint("🧠 Smart parsing: TITLE contains episode pattern");
 
         // Extract from TITLE instead of filename
-        RegExpMatch? titleMatch = RegExp(
-          r'[Ss](\d{1,2})[Ee](\d{1,2})',
-        ).firstMatch(title);
+        final titleMatch = FilenameParser.episodeCode.firstMatch(title);
 
         if (titleMatch != null) {
           // Parse season/episode if not already in tags
@@ -938,9 +872,7 @@ class CoreBackend {
         // Standard parsing: Check filename for S##E## pattern if tags don't have season/episode
         if (season == null || episode == null) {
           String filename = p.basenameWithoutExtension(filePath);
-          RegExpMatch? match = RegExp(
-            r'[Ss](\d{1,2})[Ee](\d{1,2})',
-          ).firstMatch(filename);
+          final match = FilenameParser.episodeCode.firstMatch(filename);
           if (match != null) {
             season ??= int.tryParse(match.group(1)!);
             episode ??= int.tryParse(match.group(2)!);
@@ -966,6 +898,15 @@ class CoreBackend {
                   title = show;
                 }
               }
+            }
+          } else {
+            // Other spellings: 1x02, "Season 1 Episode 2", season folders…
+            final parsed = FilenameParser.parse(filePath);
+            if (parsed.type == 'episode') {
+              season ??= parsed.season;
+              episode ??= parsed.episode;
+              show ??= parsed.title;
+              if (title == null || title.isEmpty) title = show;
             }
           }
         }
@@ -996,44 +937,28 @@ class CoreBackend {
       }
       debugPrint("=" * 60 + "\n");
 
-      // Generate newName using user format settings (if provided)
-      String newName;
-      final ext = p.extension(filePath);
-
-      if (type == 'episode' && season != null && episode != null) {
-        // TV Show format - use user's series format template
-        final String formatTemplate = settings?.seriesFormat ??
-            "{series_name} - S{season_number}E{episode_number} - {episode_title}";
-
-        Map<String, dynamic> context = {
-          'series_name': title ?? show ?? 'Unknown Show',
-          'season_number': season.toString().padLeft(settings?.seasonDigits ?? 2, '0'),
-          'episode_number': episode.toString().padLeft(settings?.episodeDigits ?? 2, '0'),
-          'episode_title': episodeTitle ?? '',
-        };
-
-        newName = createFormattedTitle(formatTemplate, context) + ext;
-      } else {
-        // Movie format - use user's movie format template
-        final String formatTemplate =
-            settings?.movieFormat ?? "{movie_name} ({year})";
-
-        Map<String, dynamic> context = {
-          'movie_name': title ?? 'Unknown Movie',
-          'year': year?.toString() ?? '',
-        };
-
-        newName = createFormattedTitle(formatTemplate, context) + ext;
-      }
+      final newName = formatFileName(
+        MatchResult(
+          newName: '',
+          title: title ?? show ?? 'Unknown',
+          year: year,
+          season: season,
+          episode: episode,
+          episodeTitle: episodeTitle,
+          type: type,
+        ),
+        extension: p.extension(filePath),
+        seriesFormat: settings?.seriesFormat ??
+            '{series_name} - S{season_number}E{episode_number} - {episode_title}',
+        movieFormat: settings?.movieFormat ?? '{movie_name} ({year})',
+        seasonDigits: settings?.seasonDigits ?? 2,
+        episodeDigits: settings?.episodeDigits ?? 2,
+      );
 
       debugPrint("📝 Generated newName: $newName");
       debugPrint("=" * 60 + "\n");
 
-      // Note: Cover extraction is skipped during initial file import for speed
-      // Covers will be extracted later when needed (during rename/embed operations)
-      Uint8List? coverBytes;
-
-      // Create MatchResult with existing metadata
+      // Covers are read later in the background so adding files stays fast.
       return MatchResult(
         newName: newName, // Properly formatted name
         title: title ?? (type == 'episode' ? show : null),
@@ -1048,7 +973,6 @@ class CoreBackend {
         actors: actors,
         rating: rating,
         contentRating: contentRating,
-        coverBytes: coverBytes, // Include extracted cover art as bytes
       );
     } catch (e) {
       debugPrint("❌ Error reading metadata: $e");
