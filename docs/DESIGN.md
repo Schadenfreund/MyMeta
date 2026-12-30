@@ -68,3 +68,15 @@ Orange, Green, Teal.
   Info* switches + **Apply all** · undo / clear.
 - Each file card shows source → new name, a metadata preview and, after Apply,
   a one-line result with a coloured icon (done, note, failed, skipped).
+
+## Release notes
+
+Short and sweet, in `CHANGELOG.md` and on GitHub:
+
+- At most six bullets, one line each, the most useful change first.
+- Say what's better for the user. No technical background, no intro text.
+- Small fixes share one bullet: "Smaller fixes for covers and file names."
+- A known issue only when it affects updating or starting MyMeta.
+
+The app shows these bullets in the update message (`ReleaseHighlights`). It
+shortens longer notes, but bullets written this way appear as they are.

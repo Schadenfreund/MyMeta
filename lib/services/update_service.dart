@@ -239,7 +239,10 @@ class UpdateService {
       }
 
       final data = response.data;
-      final latest = (data['tag_name'] as String).replaceFirst('v', '');
+      // Tags look like "v1.2.0-release".
+      final latest = (data['tag_name'] as String)
+          .replaceFirst(RegExp('^v'), '')
+          .replaceFirst(RegExp(r'-release$'), '');
       debugPrint('📦 Latest version on GitHub: v$latest');
 
       if (!_isNewerVersion(current, latest)) {

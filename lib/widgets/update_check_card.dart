@@ -1,12 +1,13 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../services/update_service.dart';
 import '../services/settings_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/snackbar_helper.dart';
+import 'update_dialog.dart';
 
 /// Card for checking and installing app updates from GitHub
 class UpdateCheckCard extends StatefulWidget {
@@ -118,101 +119,36 @@ class _UpdateCheckCardState extends State<UpdateCheckCard> {
     await _updateService.cleanupPendingUpdate();
   }
 
-  /// Pop the available-update dialog (via [dialogContext]), persist the
-  /// skipped version, and surface a confirmation toast. Keeps the dialog's
-  /// `BuildContext` out of the post-await branch.
-  Future<void> _skipVersion(BuildContext dialogContext, String version) async {
-    Navigator.pop(dialogContext);
-    await context.read<SettingsService>().setSkippedUpdateVersion(version);
-    if (!mounted) return;
-    SnackbarHelper.showInfo(
-      context,
-      "Skipped v$version. You'll be notified about future releases.",
-    );
-  }
-
-  void _showUpdateDialog(UpdateInfo updateInfo) {
+  Future<void> _showUpdateDialog(UpdateInfo update) async {
     final settings = context.read<SettingsService>();
+    final current = (await PackageInfo.fromPlatform()).version;
+    if (!mounted) return;
 
-    showDialog(
+    final choice = await showDialog<UpdateChoice>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Row(
-          children: [
-            Icon(Icons.system_update, color: settings.accentColor),
-            const SizedBox(width: 12),
-            const Text('Update Available'),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'MyMeta v${updateInfo.version} is available!',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'Release Notes:',
-              style: Theme.of(
-                context,
-              ).textTheme.bodySmall?.copyWith(fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: 500,
-              height: 360,
-              child: SingleChildScrollView(
-                child: MarkdownBody(
-                  data: updateInfo.releaseNotes,
-                  styleSheet: MarkdownStyleSheet.fromTheme(
-                    Theme.of(context),
-                  ).copyWith(
-                    p: Theme.of(context).textTheme.bodySmall,
-                    h3: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      fontWeight: FontWeight.bold,
-                    ),
-                    listBullet: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => _skipVersion(context, updateInfo.version),
-            child: const Text('Skip this version'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Later'),
-          ),
-          // On Windows we self-install; everywhere else we point the user at
-          // the GitHub releases page so they can update by hand. Same dialog,
-          // different primary action.
-          if (_updateService.canSelfInstall)
-            FilledButton.icon(
-              onPressed: () {
-                Navigator.pop(context);
-                _startUpdate(updateInfo);
-              },
-              icon: const Icon(Icons.download),
-              label: const Text('Update Now'),
-            )
-          else
-            FilledButton.icon(
-              onPressed: () {
-                Navigator.pop(context);
-                launchUrl(Uri.parse(UpdateService.latestReleaseUrl));
-              },
-              icon: const Icon(Icons.open_in_new),
-              label: const Text('Open Download Page'),
-            ),
-        ],
+      builder: (_) => UpdateDialog(
+        update: update,
+        currentVersion: current,
+        accentColor: settings.accentColor,
+        canInstall: _updateService.canSelfInstall,
       ),
     );
+    if (choice == null || !mounted) return;
+
+    switch (choice) {
+      case UpdateChoice.install when _updateService.canSelfInstall:
+        _startUpdate(update);
+      case UpdateChoice.install:
+      case UpdateChoice.showNotes:
+        await launchUrl(Uri.parse(UpdateService.latestReleaseUrl));
+      case UpdateChoice.skip:
+        await settings.setSkippedUpdateVersion(update.version);
+        if (!mounted) return;
+        SnackbarHelper.showInfo(
+          context,
+          "Skipped ${update.version}. You'll be notified about future releases.",
+        );
+    }
   }
 
   void _startUpdate(UpdateInfo updateInfo) {
@@ -502,8 +438,8 @@ class _UpdateProgressDialogState extends State<_UpdateProgressDialog> {
           ] else if (_error) ...[
             const Icon(Icons.error_outline, color: Colors.red, size: 48),
             const SizedBox(height: 16),
-            const Text(
-              'Failed to download update. Please try again or download manually from GitHub.',
+            Text(
+              '$_status\nYou can also download the update from GitHub.',
               textAlign: TextAlign.center,
             ),
           ] else ...[
