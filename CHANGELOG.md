@@ -2,6 +2,40 @@
 
 What's new in each version of MyMeta.
 
+## [1.2.0] - Unreleased
+
+Searching many files at once is now reliable, and you decide what is a movie and what is a series.
+
+### Covers
+
+- **Old covers no longer stick after a search.** When a file gets a new match, its old cover is gone for good. If a poster can't be downloaded right away, Apply tries again.
+- **Choosing another poster always uses that poster**, not an earlier one for the same title.
+- **Searching for a cover shows the same title as *Search all***, starting with the poster it would use. Before, it could pick another movie or show with the same name.
+- **Existing covers keep their quality.** Applying without a new cover no longer replaces the file's cover with a small preview.
+- With *Cover* turned off, new posters are shown faded, because the file keeps the cover it has.
+- *Clear Image* in the editor works.
+
+### Movies and series
+
+- **Switch between Movie and Series** in *Search all* and when searching a single file. Every file shows which one it is.
+- **Better detection from file names:** "Show - 05", "S01 E02", "Season 1 Episode 2" and "Season 01" folders are recognised as series. Resolutions such as 1920x1080 no longer turn a movie into a series, and titles like "2012" or "Blade Runner 2049" work.
+- Episode numbers above 99 are read correctly from files that already have info.
+
+### Searching
+
+- **Files without a match say so** instead of being counted as found, and a lost connection is reported as a failed search.
+- **Remakes are told apart by year:** "Dune (1984)" no longer matches the 2021 film. Titles containing "&" are searched in full.
+- **Search all keeps running when you switch tabs.**
+- Searching TMDB is faster: candidates are looked up at the same time.
+- File names no longer contain "{None}" or empty brackets when the year or episode title is missing.
+
+### Tools and updates
+
+- **A failed tool download never removes the version you have.** Downloads also need far less memory.
+- **Updates are only installed when their checksum could be verified**, and work in folders with apostrophes or special characters in their name.
+- Reading and resizing covers has a time limit, so a damaged file can't block MyMeta.
+- API keys no longer appear in the log.
+
 ## [1.1.9] - 2026-12-02
 
 This release is about trust: MyMeta will not damage or lose your files, tells you clearly what it did, and is much easier to set up.

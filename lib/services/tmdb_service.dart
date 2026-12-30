@@ -8,41 +8,30 @@ class TmdbService {
 
   TmdbService(this.apiKey);
 
-  Future<Map<String, dynamic>?> searchMovie(String query, int? year) async {
-    final uri =
-        Uri.parse('$_baseUrl/search/movie?api_key=$apiKey&query=$query');
-    final data = await ApiClient.getJson(uri);
-
-    if (data == null) return null;
-
-    final List results = data['results'] ?? [];
-    if (results.isEmpty) return null;
-
-    // Filter by year if provided
-    if (year != null) {
-      // Find best match within +/- 1 year
-      final bestMatch = results.firstWhere((r) {
-        final rYear = SafeParser.parseYear(r['release_date']);
-        return rYear != null && (rYear - year).abs() <= 1;
-      }, orElse: () => results[0]);
-
-      return bestMatch;
-    }
-
-    return results[0];
-  }
-
   /// Get multiple search results for re-matching
   Future<List<Map<String, dynamic>>> searchMovieAll(String query, int? year,
       {int limit = SearchConfig.maxSearchResults}) async {
     final uri =
-        Uri.parse('$_baseUrl/search/movie?api_key=$apiKey&query=$query');
+        Uri.parse('$_baseUrl/search/movie?api_key=$apiKey&query=${Uri.encodeQueryComponent(query)}');
     final data = await ApiClient.getJson(uri);
 
     if (data == null) return [];
 
-    final List results = (data['results'] as List? ?? []).take(limit).toList();
-    return results.cast<Map<String, dynamic>>();
+    final results =
+        (data['results'] as List? ?? []).cast<Map<String, dynamic>>();
+    if (year == null) return results.take(limit).toList();
+
+    // Remakes share a title: put the right year first, then one year off
+    // (release dates differ by country), otherwise keep TMDB's order.
+    int distance(Map<String, dynamic> r) {
+      final found = SafeParser.parseYear(r['release_date']);
+      final off = found == null ? 2 : (found - year).abs();
+      return off > 1 ? 2 : off;
+    }
+
+    return [
+      for (var d = 0; d <= 2; d++) ...results.where((r) => distance(r) == d),
+    ].take(limit).toList();
   }
 
   /// Get multiple alternative posters for the same movie
@@ -72,22 +61,10 @@ class TmdbService {
     return await ApiClient.getJson(uri);
   }
 
-  Future<Map<String, dynamic>?> searchTV(String query) async {
-    final uri = Uri.parse('$_baseUrl/search/tv?api_key=$apiKey&query=$query');
-    final data = await ApiClient.getJson(uri);
-
-    if (data == null) return null;
-
-    final List results = data['results'] ?? [];
-    if (results.isEmpty) return null;
-
-    return results[0];
-  }
-
   /// Get multiple search results for TV shows
   Future<List<Map<String, dynamic>>> searchTVAll(String query,
       {int limit = SearchConfig.maxSearchResults}) async {
-    final uri = Uri.parse('$_baseUrl/search/tv?api_key=$apiKey&query=$query');
+    final uri = Uri.parse('$_baseUrl/search/tv?api_key=$apiKey&query=${Uri.encodeQueryComponent(query)}');
     final data = await ApiClient.getJson(uri);
 
     if (data == null) return [];
@@ -175,6 +152,12 @@ class TmdbService {
     if (posterPath == null) return null;
     return '${ImageConfig.tmdbImageBaseUrl}${ImageConfig.tmdbPosterSize}$posterPath';
   }
+
+  /// Whether the show has this episode. Some shows keep their first episodes
+  /// under season 0 (specials), so season 1 is looked up there as well.
+  Future<bool> hasEpisode(int seriesId, int season, int episode) async =>
+      await getEpisodeDetails(seriesId, season, episode) != null ||
+      (season == 1 && await getEpisodeDetails(seriesId, 0, episode) != null);
 
   /// Get specific episode details including description
   Future<Map<String, dynamic>?> getEpisodeDetails(

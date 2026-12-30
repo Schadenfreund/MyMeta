@@ -12,8 +12,6 @@ class SettingsService with ChangeNotifier {
   String _seriesFormat =
       "{series_name} - S{season_number}E{episode_number} - {episode_title}";
   String _movieFormat = "{movie_name}";
-  List<String> _excludedFolders = [];
-  bool _filenameAnalysisOnly = false;
   bool _useSeasonPoster = false;
   int _episodeDigits = 2; // Padding width for episode numbers (2 = E01, 3 = E001, 4 = E0001)
   int _seasonDigits = 2;  // Padding width for season numbers  (2 = S01, 3 = S001)
@@ -56,8 +54,6 @@ class SettingsService with ChangeNotifier {
   ThemeMode get themeMode => _themeMode;
   String get seriesFormat => _seriesFormat;
   String get movieFormat => _movieFormat;
-  List<String> get excludedFolders => _excludedFolders;
-  bool get filenameAnalysisOnly => _filenameAnalysisOnly;
   bool get useSeasonPoster => _useSeasonPoster;
   int get episodeDigits => _episodeDigits;
   int get seasonDigits => _seasonDigits;
@@ -83,6 +79,14 @@ class SettingsService with ChangeNotifier {
     }
     return preferred;
   }
+  /// API key (or client id) for [source]; empty when not configured.
+  String metadataKeyFor(String source) => switch (source) {
+        'tmdb' => _tmdbApiKey,
+        'omdb' => _omdbApiKey,
+        'anidb' => _anidbClientId,
+        _ => '',
+      };
+
   Color get accentColor => _accentColor;
   String get ffmpegPath => _ffmpegPath;
   String get mkvpropeditPath => _mkvpropeditPath;
@@ -139,13 +143,6 @@ class SettingsService with ChangeNotifier {
       _seriesFormat = data['series_format'] ?? _seriesFormat;
       _movieFormat = data['movie_format'] ?? _movieFormat;
 
-      // Excluded Folders
-      if (data['excluded_folders'] != null) {
-        _excludedFolders = List<String>.from(data['excluded_folders']);
-      }
-
-      // Filename Analysis Only
-      _filenameAnalysisOnly = data['filename_analysis_only'] ?? false;
       _useSeasonPoster = data['use_season_poster'] ?? false;
       _episodeDigits = data['episode_digits'] ?? 2;
       _seasonDigits = data['season_digits'] ?? 2;
@@ -365,8 +362,6 @@ class SettingsService with ChangeNotifier {
         'theme': _themeMode == ThemeMode.light ? 'light' : 'dark',
         'series_format': _seriesFormat,
         'movie_format': _movieFormat,
-        'excluded_folders': _excludedFolders,
-        'filename_analysis_only': _filenameAnalysisOnly,
         'use_season_poster': _useSeasonPoster,
         'episode_digits': _episodeDigits,
         'season_digits': _seasonDigits,
@@ -421,26 +416,6 @@ class SettingsService with ChangeNotifier {
 
   Future<void> setMovieFormat(String format) async {
     _movieFormat = format;
-    await _saveSettings();
-    notifyListeners();
-  }
-
-  Future<void> addExcludedFolder(String path) async {
-    if (!_excludedFolders.contains(path)) {
-      _excludedFolders.add(path);
-      await _saveSettings();
-      notifyListeners();
-    }
-  }
-
-  Future<void> removeExcludedFolder(String path) async {
-    _excludedFolders.remove(path);
-    await _saveSettings();
-    notifyListeners();
-  }
-
-  Future<void> setFilenameAnalysisOnly(bool value) async {
-    _filenameAnalysisOnly = value;
     await _saveSettings();
     notifyListeners();
   }
@@ -572,8 +547,6 @@ class SettingsService with ChangeNotifier {
     _seriesFormat =
         "{series_name} - S{season_number}E{episode_number} - {episode_title}";
     _movieFormat = "{movie_name}";
-    _excludedFolders = [];
-    _filenameAnalysisOnly = false;
     _useSeasonPoster = false;
     _doRename = true;
     _doCover = true;

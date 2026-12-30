@@ -369,12 +369,19 @@ class UpdateService {
       }
       onProgress(0.45, 'Verifying download...');
 
-      // 2. SHA256 verification (graceful if the sums asset is missing).
+      // 2. SHA256 verification. Only a release without a sums asset is
+      // accepted unverified.
       final verified =
           await _verifyDigest(archivePath, updateInfo.sha256Url, archiveName);
       if (verified == _VerifyResult.mismatch) {
         debugPrint('❌ SHA256 mismatch — refusing to install');
         onProgress(0, 'Checksum mismatch. Aborted for safety.');
+        return false;
+      }
+      if (verified == _VerifyResult.unavailable) {
+        debugPrint('❌ Could not verify the download, refusing to install');
+        onProgress(0,
+            'Could not verify the download. Check your connection and try again.');
         return false;
       }
       if (verified == _VerifyResult.absent) {
@@ -385,6 +392,12 @@ class UpdateService {
       onProgress(0.55, 'Extracting files...');
       final extractPath = p.join(updatesDir.path, 'extracted');
       await _extractArchive(archivePath, extractPath);
+      final newExe =
+          p.join(extractPath, p.basename(Platform.resolvedExecutable));
+      if (!File(newExe).existsSync()) {
+        onProgress(0, 'The update package is incomplete. Aborted for safety.');
+        return false;
+      }
       await File(archivePath).delete();
 
       // 4. Generate install script for this OS.
@@ -491,6 +504,8 @@ class UpdateService {
   /// asset. Returns:
   ///   - `match`    when verification succeeded
   ///   - `mismatch` when the digest didn't match — abort the install
+  ///   - `unavailable` when a sums asset exists but can't be fetched or has no
+  ///     entry for this archive: abort, the user can simply try again
   ///   - `absent`   when no sums asset was published — proceed unverified
   Future<_VerifyResult> _verifyDigest(
     String archivePath,
@@ -504,12 +519,12 @@ class UpdateService {
         options: Options(responseType: ResponseType.plain),
       );
       final body = response.data;
-      if (body == null || body.isEmpty) return _VerifyResult.absent;
+      if (body == null || body.isEmpty) return _VerifyResult.unavailable;
 
       final expected = _expectedDigestFor(body, archiveName);
       if (expected == null) {
         debugPrint('⚠️ SHA256 sums asset present but no entry for $archiveName');
-        return _VerifyResult.absent;
+        return _VerifyResult.unavailable;
       }
 
       final actualHex = sha256
@@ -523,8 +538,8 @@ class UpdateService {
       debugPrint('❌ SHA256 mismatch: expected $expected, got $actualHex');
       return _VerifyResult.mismatch;
     } catch (e) {
-      debugPrint('⚠️ Failed to fetch/verify SHA256: $e — proceeding unverified');
-      return _VerifyResult.absent;
+      debugPrint('⚠️ Failed to fetch/verify SHA256: $e');
+      return _VerifyResult.unavailable;
     }
   }
 
@@ -598,7 +613,10 @@ class UpdateService {
       }
       if (name.isEmpty) continue;
 
-      final outPath = p.join(extractPath, name);
+      final outPath = p.normalize(p.join(extractPath, name));
+      if (!p.isWithin(extractPath, outPath)) {
+        throw Exception('Unsafe path in archive: $name');
+      }
       File(outPath)
         ..createSync(recursive: true)
         ..writeAsBytesSync(file.content as List<int>);
@@ -664,7 +682,7 @@ class UpdateService {
   }
 }
 
-enum _VerifyResult { match, mismatch, absent }
+enum _VerifyResult { match, mismatch, unavailable, absent }
 
 /// Outcome of reconciling on-disk state against the running version on launch.
 class PendingUpdateState {

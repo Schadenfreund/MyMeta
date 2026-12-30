@@ -1,4 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import '../constants/app_constants.dart';
@@ -32,7 +35,8 @@ class PosterCacheService {
       return null;
     }
 
-    final cacheFileName = _generateCacheFileName(title, year, mediaType, season);
+    final cacheFileName =
+        _generateCacheFileName(posterUrl, title, year, mediaType, season);
     final cachedPath = p.join(cacheDir.path, cacheFileName);
 
     // Check if valid cached version exists
@@ -41,14 +45,18 @@ class PosterCacheService {
       return cachedPath;
     }
 
-    // Download and resize
-    try {
-      return await _downloadResizeAndCache(posterUrl, cachedPath);
-    } catch (e) {
-      debugPrint('❌ PosterCache: Error caching poster: $e');
-      return null;
-    }
+    // Several files of one season ask for the same poster at the same time:
+    // download it once and share the result.
+    return _inFlight[cachedPath] ??=
+        _downloadResizeAndCache(posterUrl, cachedPath)
+            .whenComplete(() {
+      // Block body on purpose: returning the removed future would make it
+      // wait for itself.
+      _inFlight.remove(cachedPath);
+    });
   }
+
+  static final Map<String, Future<String?>> _inFlight = {};
 
   /// Download poster, resize to 512px, and save to cache
   static Future<String?> _downloadResizeAndCache(
@@ -58,6 +66,9 @@ class PosterCacheService {
     // Create temp file for download
     final cacheDir = File(cachePath).parent;
     final tempFile = File(p.join(cacheDir.path, '${p.basename(cachePath)}.tmp'));
+    // Resized into its own file first, so an interrupted resize never leaves
+    // a broken picture in the cache.
+    final resized = File(p.join(cacheDir.path, 'resizing_${p.basename(cachePath)}'));
 
     try {
       // Download to temp file
@@ -78,11 +89,12 @@ class PosterCacheService {
       debugPrint('⏳ PosterCache: Resizing poster to 512px...');
       final resizeSuccess = await ImageUtils.resizePosterWithFFmpeg(
         tempFile.path,
-        cachePath,
+        resized.path,
         512,
       );
 
-      if (resizeSuccess && File(cachePath).existsSync()) {
+      if (resizeSuccess && _isValidCacheFile(resized.path)) {
+        resized.renameSync(cachePath);
         debugPrint('✅ PosterCache: Cached resized poster');
         return cachePath;
       }
@@ -102,16 +114,17 @@ class PosterCacheService {
       // Clean up temp file
       try {
         if (tempFile.existsSync()) tempFile.deleteSync();
+        if (resized.existsSync()) resized.deleteSync();
       } catch (e) {
         debugPrint('⚠️  PosterCache: Failed to clean up temp file: $e');
       }
     }
   }
 
-  /// Generate consistent cache filename for a poster
-  /// Movies: "Title_Year_512pixel.jpg"
-  /// TV shows: "Title_Year_S##_512pixel.jpg"
+  /// "Title_Year[_S##]_<image id>_512pixel.jpg". The id comes from the poster
+  /// address, so choosing another poster never brings back the previous one.
   static String _generateCacheFileName(
+    String posterUrl,
     String title,
     int? year,
     String mediaType,
@@ -124,14 +137,16 @@ class PosterCacheService {
 
     if (sanitized.isEmpty) sanitized = 'unknown';
 
+    final id =
+        sha256.convert(utf8.encode(posterUrl)).toString().substring(0, 10);
     final yearStr = year?.toString() ?? 'unknown';
 
     if (mediaType == 'tv' && season != null) {
       final seasonStr = season.toString().padLeft(2, '0');
-      return '${sanitized}_${yearStr}_S${seasonStr}_512pixel.jpg';
+      return '${sanitized}_${yearStr}_S${seasonStr}_${id}_512pixel.jpg';
     }
 
-    return '${sanitized}_${yearStr}_512pixel.jpg';
+    return '${sanitized}_${yearStr}_${id}_512pixel.jpg';
   }
 
   /// Check if cached file is valid (exists, correct size, readable)

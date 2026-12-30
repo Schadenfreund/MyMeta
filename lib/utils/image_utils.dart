@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import '../core/tool_runner.dart';
 import '../services/tool_resolver.dart';
 
 /// Image processing utilities using FFmpeg
@@ -44,7 +45,8 @@ class ImageUtils {
       ];
 
       debugPrint('⏳ ImageUtils: Resizing with filter: $scaleFilter');
-      final result = await Process.run(ffmpegPath, args, runInShell: false);
+      final result = await ToolRunner.run(ffmpegPath, args,
+          timeout: ToolRunner.imageTimeout);
 
       if (result.exitCode == 0 && File(outputPath).existsSync()) {
         final inputSize = File(inputPath).lengthSync();

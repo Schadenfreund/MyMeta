@@ -1,24 +1,33 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'app_log.dart';
 
 /// Outcome of one external tool invocation.
 class ToolResult {
   final int exitCode;
-  final String stdout;
+  /// Raw output, for tools that write a picture to stdout.
+  final Uint8List? stdoutBytes;
+  final String? _stdout;
+  String get stdout =>
+      _stdout ??
+      (stdoutBytes == null
+          ? ''
+          : const Utf8Decoder(allowMalformed: true).convert(stdoutBytes!));
   final String stderr;
   final bool timedOut;
   final Object? startError;
 
   const ToolResult({
     required this.exitCode,
-    this.stdout = '',
+    String? stdout,
+    this.stdoutBytes,
     this.stderr = '',
     this.timedOut = false,
     this.startError,
-  });
+  }) : _stdout = stdout;
 
   bool get ok => exitCode == 0 && !timedOut && startError == null;
 
@@ -46,6 +55,9 @@ class ToolRunner {
   /// For quick probes (ffprobe, mkvmerge --identify).
   static const Duration probeTimeout = Duration(minutes: 1);
 
+  /// Reading or resizing a cover picture.
+  static const Duration imageTimeout = Duration(minutes: 2);
+
   static Future<ToolResult> run(
     String executable,
     List<String> args, {
@@ -67,8 +79,8 @@ class ToolRunner {
       return ToolResult(exitCode: -1, startError: e);
     }
 
-    final stdoutFuture =
-        process.stdout.transform(_decoder).join();
+    final collected = BytesBuilder(copy: false);
+    final stdoutFuture = process.stdout.forEach(collected.add);
     final stderrFuture =
         process.stderr.transform(_decoder).join();
     // stdin is not used by any tool we call; close it so nothing waits on it.
@@ -81,14 +93,13 @@ class ToolRunner {
       return -1;
     });
 
-    final out = await stdoutFuture.timeout(const Duration(seconds: 5),
-        onTimeout: () => '');
+    await stdoutFuture.timeout(const Duration(seconds: 5), onTimeout: () {});
     final err = await stderrFuture.timeout(const Duration(seconds: 5),
         onTimeout: () => '');
 
     final result = ToolResult(
       exitCode: exitCode,
-      stdout: out,
+      stdoutBytes: collected.takeBytes(),
       stderr: err,
       timedOut: timedOut,
     );

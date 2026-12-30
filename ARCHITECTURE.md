@@ -51,11 +51,12 @@ lib/
 │   ├── core_backend.dart         # Metadata search/matching, reading existing metadata
 │   ├── match_result.dart         # MatchResult model (metadata from API)
 │   ├── media_record.dart         # MediaRecord (per-file state) + ApplyOutcome
-│   └── filename_parser.dart      # Extracts title/season/episode from filenames
+│   ├── poster_search.dart        # Posters for the cover picker, same match rules as search
+│   └── filename_parser.dart      # The only place that reads title/season/episode from names
 ├── constants/app_constants.dart  # Enums, tool folder names, file extensions
 ├── pages/                        # home, renamer, formats, settings
 ├── services/
-│   ├── file_state_service.dart   # File list; match / apply / undo workflows
+│   ├── file_state_service.dart   # File list; search / apply / undo workflows
 │   ├── settings_service.dart     # settings.json (atomic, serialised writes)
 │   ├── tool_resolver.dart        # Locates tools: UserData → custom → bundled → PATH
 │   ├── tmdb/omdb/anidb_service.dart
@@ -67,6 +68,10 @@ lib/
 test/
 ├── rename_test.dart              # Planner, collisions, swaps, rollback, journal
 ├── file_state_service_test.dart  # Apply pipeline (rename only), undo after restart
+├── filename_parser_test.dart     # Movie/series detection, new file names
+├── search_and_cover_test.dart    # Search all, covers, poster cache, request limits
+├── install_test.dart             # Tool downloads and the update script (Windows)
+├── widget_smoke_test.dart        # Page layouts, search across tab switches
 ├── core_units_test.dart          # Probe parsing, loss detection, tag building, safe replace
 └── integration/                  # Real FFmpeg / MKVToolNix / AtomicParsley
 scripts/
@@ -89,6 +94,16 @@ Everything MyMeta writes lives in `UserData/` **next to `MyMeta.exe`** (see `App
 | `Backups/<date>/` | Copies made by "Keep Backup Before Modifying" |
 | `Cache/`, `CachedPosters/` | Temporary covers, tag XML, resized posters |
 | `Updates/` | Update downloads and the installer log |
+
+---
+
+## Searching
+
+`FileStateService.searchAll()` handles one `SearchRequest` (file, title, movie/series) after another and lives in the service, so it survives tab switches. Every file ends as *found*, *not found* or *failed* (no connection, rejected key); the last two keep the file's info and say so on its card.
+
+`ApiClient` runs at most 8 requests at a time, retries when a provider is busy, and never logs API keys.
+
+`MatchResult.coverFromFile` marks a preview read from the file itself. It is shown, but never written back.
 
 ---
 
@@ -160,7 +175,7 @@ Tools are downloaded via Settings → Setup Tools into `UserData/tools/`. `ToolR
 | MKVToolNix (mkvpropedit, mkvmerge) | Fast in-place MKV editing; mkvmerge identifies attachments |
 | AtomicParsley | MP4 metadata, artwork and iTunMOVI |
 
-All tool calls go through `ToolRunner` (30 min timeout for writes, 1 min for probes; hung processes are killed).
+All tool calls go through `ToolRunner` (30 min timeout for writes, 2 min for covers, 1 min for probes; hung processes are killed). `ToolDownloaderService` prepares a download in its own folder and swaps it in only when complete.
 
 ---
 
