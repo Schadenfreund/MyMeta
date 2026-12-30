@@ -4,7 +4,7 @@
 #include <windows.h>
 #include <shobjidl.h>
 #include <gdiplus.h>
-#include <atlbase.h>
+#include <wrl/client.h>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -141,7 +141,7 @@ std::vector<uint8_t> FlutterWindow::GetWindowsThumbnail(const std::wstring& file
   CoInitialize(NULL);
 
   // Create IShellItem from path
-  CComPtr<IShellItem> pShellItem;
+  Microsoft::WRL::ComPtr<IShellItem> pShellItem;
   HRESULT hr = SHCreateItemFromParsingName(file_path.c_str(), NULL, IID_PPV_ARGS(&pShellItem));
   if (FAILED(hr)) {
     CoUninitialize();
@@ -149,7 +149,7 @@ std::vector<uint8_t> FlutterWindow::GetWindowsThumbnail(const std::wstring& file
   }
 
   // Get IShellItemImageFactory interface
-  CComPtr<IShellItemImageFactory> pImageFactory;
+  Microsoft::WRL::ComPtr<IShellItemImageFactory> pImageFactory;
   hr = pShellItem->QueryInterface(IID_PPV_ARGS(&pImageFactory));
   if (FAILED(hr)) {
     CoUninitialize();

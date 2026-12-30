@@ -9,7 +9,9 @@ import '../services/tmdb_service.dart';
 import 'package:provider/provider.dart';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'cover_picker_modal.dart';
-import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
+import '../backend/filename_parser.dart';
+import '../utils/http_client.dart';
 import 'dart:typed_data';
 import 'dart:io';
 
@@ -20,7 +22,6 @@ class InlineMetadataEditor extends StatefulWidget {
   final VoidCallback onCancel;
   final Future<void> Function(MatchResult)?
       onRename; // Receives result directly
-  final VoidCallback? onSearch; // Triggers online search
 
   const InlineMetadataEditor({
     super.key,
@@ -29,7 +30,6 @@ class InlineMetadataEditor extends StatefulWidget {
     required this.onSave,
     required this.onCancel,
     this.onRename,
-    this.onSearch,
   });
 
   @override
@@ -54,6 +54,7 @@ class _InlineMetadataEditorState extends State<InlineMetadataEditor> {
 
   String _type = 'movie';
   Uint8List? _updatedCoverBytes; // Stores new cover when user changes it
+  bool _coverRemoved = false; // User cleared the cover, or picked another one
   bool _pendingSave = false; // Prevents multiple simultaneous saves
   bool _hasUnsavedChanges = false; // Tracks if there are unsaved field changes
 
@@ -107,6 +108,11 @@ class _InlineMetadataEditorState extends State<InlineMetadataEditor> {
     _contentRatingController.addListener(_onFieldChanged);
     _runtimeController.addListener(_onFieldChanged);
   }
+
+  /// Cover to show and save: the user's choice, else what the file came with.
+  Uint8List? get _cover =>
+      _updatedCoverBytes ??
+      (_coverRemoved ? null : widget.initialResult.coverBytes);
 
   /// Stores current controller values as initial values for change detection
   void _storeInitialValues() {
@@ -189,7 +195,9 @@ class _InlineMetadataEditorState extends State<InlineMetadataEditor> {
       newName: _nameController.text,
       posterUrl:
           _posterUrlController.text.isEmpty ? null : _posterUrlController.text,
-      coverBytes: _updatedCoverBytes ?? widget.initialResult.coverBytes,
+      coverBytes: _cover,
+      coverFromFile: widget.initialResult.coverFromFile &&
+          identical(_cover, widget.initialResult.coverBytes),
       title: _titleController.text,
       year: int.tryParse(_yearController.text),
       season: int.tryParse(_seasonController.text),
@@ -237,22 +245,11 @@ class _InlineMetadataEditorState extends State<InlineMetadataEditor> {
       return 'episode';
     }
 
-    // Priority 2: Check filename for TV patterns (S##E##, episode, etc.)
-    String filename = widget.originalName.toLowerCase();
-    if (RegExp(r's\d{1,2}e\d{1,2}').hasMatch(filename) ||
-        RegExp(r'\d{1,2}x\d{1,2}').hasMatch(filename) ||
-        filename.contains('episode') ||
-        filename.contains('season')) {
-      return 'episode';
-    }
+    // Priority 2: what the search or the user decided
+    if (res.type != null && res.type!.isNotEmpty) return res.type!;
 
-    // Priority 3: Use stored type if available
-    if (res.type != null && res.type!.isNotEmpty) {
-      return res.type!;
-    }
-
-    // Default: Movie
-    return 'movie';
+    // Priority 3: the file name
+    return FilenameParser.parse(widget.originalName).type;
   }
 
   @override
@@ -321,6 +318,7 @@ class _InlineMetadataEditorState extends State<InlineMetadataEditor> {
         // Update cover bytes if provided (external change like Fix Match)
         if (hasCoverChange) {
           if (res.coverBytes != null) {
+            _coverRemoved = false;
             _updatedCoverBytes = res.coverBytes;
           } else if (res.posterUrl != oldWidget.initialResult.posterUrl) {
             _updatedCoverBytes = null;
@@ -376,48 +374,16 @@ class _InlineMetadataEditorState extends State<InlineMetadataEditor> {
   }
 
   void _regenerateName() {
-    final settings = context.read<SettingsService>();
-    String format =
-        (_type == 'episode') ? settings.seriesFormat : settings.movieFormat;
-
-    Map<String, dynamic> contextData = {};
-
-    if (_type == 'episode') {
-      contextData = {
-        "series_name": _titleController.text,
-        "year": int.tryParse(_yearController.text),
-        "season_number":
-            int.tryParse(_seasonController.text)?.toString().padLeft(2, '0') ??
-                "00",
-        "episode_number":
-            int.tryParse(_episodeController.text)?.toString().padLeft(2, '0') ??
-                "00",
-        "episode_title": _episodeTitleController.text,
-      };
-    } else {
-      contextData = {
-        "movie_name": _titleController.text,
-        "year": int.tryParse(_yearController.text),
-      };
-    }
-
-    String extension = "";
-    if (_nameController.text.contains('.')) {
-      extension = _nameController.text.split('.').last;
-    } else {
-      if (widget.originalName.contains('.')) {
-        extension = widget.originalName.split('.').last;
-      }
-    }
-
-    String newName = CoreBackend.createFormattedTitle(format, contextData);
-    if (extension.isNotEmpty) {
-      newName += ".$extension";
-    }
-
-    setState(() {
-      _nameController.text = newName;
-    });
+    final name = _generateFormattedName(MatchResult(
+      newName: '',
+      type: _type,
+      title: _titleController.text,
+      year: int.tryParse(_yearController.text),
+      season: int.tryParse(_seasonController.text),
+      episode: int.tryParse(_episodeController.text),
+      episodeTitle: _episodeTitleController.text,
+    ));
+    setState(() => _nameController.text = name);
   }
 
   /// Show context menu for cover art
@@ -483,6 +449,7 @@ class _InlineMetadataEditorState extends State<InlineMetadataEditor> {
         setState(() {
           _posterUrlController.text = '';
           _updatedCoverBytes = null;
+          _coverRemoved = true;
         });
         _saveChanges();
       }
@@ -496,17 +463,7 @@ class _InlineMetadataEditorState extends State<InlineMetadataEditor> {
       if (data?.text != null && data!.text!.isNotEmpty) {
         final url = data.text!.trim();
         if (url.startsWith('http')) {
-          setState(() => _posterUrlController.text = url);
-          // Download the image
-          try {
-            final response = await http.get(Uri.parse(url));
-            if (response.statusCode == 200 && mounted) {
-              setState(() => _updatedCoverBytes = response.bodyBytes);
-              _saveChanges();
-            }
-          } catch (e) {
-            debugPrint("⚠️  Failed to download pasted URL: $e");
-          }
+          await _usePoster(url);
         }
       }
     } catch (e) {
@@ -542,27 +499,33 @@ class _InlineMetadataEditorState extends State<InlineMetadataEditor> {
       builder: (context) => CoverPickerModal(
         posterUrls: widget.initialResult.alternativePosterUrls ?? [],
         currentPosterUrl: _posterUrlController.text,
-        initialSearchQuery: widget.initialResult.title,
-        isMovie: widget.initialResult.type != 'episode',
-        onSelected: (url) async {
-          setState(() {
-            _posterUrlController.text = url;
-            _updatedCoverBytes = null;
-          });
-          if (url.startsWith('http')) {
-            try {
-              final response = await http.get(Uri.parse(url));
-              if (response.statusCode == 200 && mounted) {
-                setState(() => _updatedCoverBytes = response.bodyBytes);
-                _saveChanges();
-              }
-            } catch (e) {
-              debugPrint("⚠️  Failed to download cover: $e");
-            }
-          }
-        },
+        initialSearchQuery: _titleController.text,
+        isMovie: _type != 'episode',
+        // Keeps the matched type: ids of a movie mean nothing for a series.
+        match: widget.initialResult.copyWith(
+          type: widget.initialResult.type ?? _type,
+          season: int.tryParse(_seasonController.text),
+          episode: int.tryParse(_episodeController.text),
+          year: int.tryParse(_yearController.text),
+        ),
+        preferSeason: context.read<SettingsService>().useSeasonPoster,
+        onSelected: _usePoster,
       ),
     );
+  }
+
+  /// Switches to the poster at [url]. If it can't be downloaded now, the
+  /// address is kept and Apply tries again; the old cover never lingers.
+  Future<void> _usePoster(String url) async {
+    setState(() {
+      _posterUrlController.text = url;
+      _updatedCoverBytes = null;
+      _coverRemoved = true;
+    });
+    final bytes = await ApiClient.getImageBytes(url);
+    if (!mounted || _posterUrlController.text != url) return;
+    setState(() => _updatedCoverBytes = bytes);
+    _saveChanges();
   }
 
   /// Open search results dialog
@@ -573,7 +536,14 @@ class _InlineMetadataEditorState extends State<InlineMetadataEditor> {
       builder: (dialogContext) => SearchResultsPickerModal(
         searchResults: widget.initialResult.searchResults ?? [],
         currentResult: widget.initialResult,
-        onSelected: (selectedResult) async {
+        initialQuery: _titleController.text.isNotEmpty
+            ? _titleController.text
+            : FilenameParser.parse(widget.originalName).title,
+        type: _type,
+        season: int.tryParse(_seasonController.text),
+        episode: int.tryParse(_episodeController.text),
+        year: int.tryParse(_yearController.text),
+        onSelected: (selectedResult, results) async {
           debugPrint("🔄 Search result selected: ${selectedResult.title}");
 
           // Check if selectedResult already has complete metadata
@@ -611,7 +581,7 @@ class _InlineMetadataEditorState extends State<InlineMetadataEditor> {
             debugPrint("✅ Using complete metadata from search result");
             // Ensure searchResults are preserved from current widget
             fullMetadata = selectedResult.copyWith(
-              searchResults: widget.initialResult.searchResults,
+              searchResults: results,
             );
           }
 
@@ -619,24 +589,17 @@ class _InlineMetadataEditorState extends State<InlineMetadataEditor> {
           if (fullMetadata.posterUrl != null &&
               fullMetadata.posterUrl!.startsWith('http') &&
               fullMetadata.coverBytes == null) {
-            try {
-              final response =
-                  await http.get(Uri.parse(fullMetadata.posterUrl!));
-              if (response.statusCode == 200) {
-                fullMetadata =
-                    fullMetadata.copyWith(coverBytes: response.bodyBytes);
-                debugPrint("✅ Downloaded cover art");
-              }
-            } catch (e) {
-              debugPrint("⚠️ Failed to download cover: $e");
-            }
+            fullMetadata = fullMetadata.copyWith(
+                coverBytes:
+                    await ApiClient.getImageBytes(fullMetadata.posterUrl!));
           }
 
           if (!mounted) return;
 
           // Generate the new filename based on the metadata
           final newName = _generateFormattedName(fullMetadata);
-          fullMetadata = fullMetadata.copyWith(newName: newName);
+          fullMetadata =
+              fullMetadata.copyWith(newName: newName, searchResults: results);
 
           debugPrint("📋 Final metadata:");
           debugPrint("   Title: ${fullMetadata.title}");
@@ -708,7 +671,13 @@ class _InlineMetadataEditorState extends State<InlineMetadataEditor> {
             ? details['episode_run_time'][0]
             : selectedResult.runtime,
         alternativePosterUrls:
-            posters.isNotEmpty ? posters : selectedResult.alternativePosterUrls,
+            posters.isNotEmpty
+                ? {
+                    if (selectedResult.posterUrl != null)
+                      selectedResult.posterUrl!,
+                    ...posters,
+                  }.toList()
+                : selectedResult.alternativePosterUrls,
         searchResults: widget.initialResult.searchResults,
       );
     }
@@ -741,7 +710,11 @@ class _InlineMetadataEditorState extends State<InlineMetadataEditor> {
             ? details['production_companies'][0]['name']
             : null,
         imdbId: details['imdb_id'],
-        alternativePosterUrls: posters,
+        alternativePosterUrls: {
+          if (details['poster_path'] != null)
+            "https://image.tmdb.org/t/p/w500${details['poster_path']}",
+          ...posters,
+        }.toList(),
         searchResults: widget.initialResult.searchResults,
       );
     }
@@ -752,41 +725,14 @@ class _InlineMetadataEditorState extends State<InlineMetadataEditor> {
   /// Generates a formatted filename based on metadata and user settings
   String _generateFormattedName(MatchResult metadata) {
     final settings = context.read<SettingsService>();
-    String format = (metadata.type == 'episode')
-        ? settings.seriesFormat
-        : settings.movieFormat;
-
-    Map<String, dynamic> contextData = {};
-
-    if (metadata.type == 'episode') {
-      contextData = {
-        "series_name": metadata.title,
-        "year": metadata.year,
-        "season_number": metadata.season?.toString().padLeft(2, '0') ?? "00",
-        "episode_number": metadata.episode?.toString().padLeft(2, '0') ?? "00",
-        "episode_title": metadata.episodeTitle ?? "",
-      };
-    } else {
-      contextData = {
-        "movie_name": metadata.title,
-        "year": metadata.year,
-      };
-    }
-
-    // Preserve original extension
-    String extension = "";
-    if (_nameController.text.contains('.')) {
-      extension = _nameController.text.split('.').last;
-    } else if (widget.originalName.contains('.')) {
-      extension = widget.originalName.split('.').last;
-    }
-
-    String newName = CoreBackend.createFormattedTitle(format, contextData);
-    if (extension.isNotEmpty) {
-      newName += ".$extension";
-    }
-
-    return newName;
+    return CoreBackend.formatFileName(
+      metadata,
+      extension: p.extension(widget.originalName),
+      seriesFormat: settings.seriesFormat,
+      movieFormat: settings.movieFormat,
+      seasonDigits: settings.seasonDigits,
+      episodeDigits: settings.episodeDigits,
+    );
   }
 
   /// Applies metadata to all controllers without triggering save loops
@@ -823,6 +769,7 @@ class _InlineMetadataEditorState extends State<InlineMetadataEditor> {
 
     // Update cover bytes
     _updatedCoverBytes = metadata.coverBytes;
+    _coverRemoved = metadata.coverBytes == null;
 
     // Update initial values and reset unsaved state
     _storeInitialValues();
@@ -928,7 +875,7 @@ class _InlineMetadataEditorState extends State<InlineMetadataEditor> {
                   children: [
                     _buildTypeButton("Movie", "movie"),
                     const SizedBox(width: 4),
-                    _buildTypeButton("TV Show", "episode"),
+                    _buildTypeButton("Series", "episode"),
                   ],
                 ),
               ),
@@ -986,11 +933,9 @@ class _InlineMetadataEditorState extends State<InlineMetadataEditor> {
                             ),
                             child: ClipRRect(
                               borderRadius: BorderRadius.circular(8),
-                              child: (_updatedCoverBytes != null ||
-                                      widget.initialResult.coverBytes != null)
+                              child: _cover != null
                                   ? Image.memory(
-                                      _updatedCoverBytes ??
-                                          widget.initialResult.coverBytes!,
+                                      _cover!,
                                       fit: BoxFit.cover,
                                       width: double.infinity,
                                       height: double.infinity,

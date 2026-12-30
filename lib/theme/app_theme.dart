@@ -5,6 +5,10 @@ import 'package:flutter/material.dart';
 /// A comprehensive color system supporting light and dark themes.
 /// Use semantic color names (success, danger, warning) for consistency.
 class AppColors {
+  /// Border colour for the current light/dark mode.
+  static Color border(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark ? darkBorder : lightBorder;
+
   // Light Theme Colors
   static const Color lightPrimary = Color(0xFF4F46E5);
   static const Color lightSecondary = Color(0xFF6B7280);
