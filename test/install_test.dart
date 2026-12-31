@@ -1,6 +1,7 @@
 @TestOn('windows')
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
@@ -8,6 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mymeta/core/app_paths.dart';
 import 'package:mymeta/services/tool_downloader_service.dart';
 import 'package:mymeta/services/update_installer.dart';
+import 'package:mymeta/services/update_service.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as p;
 
 /// Installing tools and updates, with real files in awkward folders.
@@ -15,7 +18,7 @@ void main() {
   late Directory root;
   setUp(() {
     // Apostrophe, space and non-ASCII letters: all legal in a Windows path.
-    root = Directory.systemTemp.createTempSync("mymeta Jürgen's ");
+    root = Directory.systemTemp.createTempSync("mymeta Jürgen's ’ ");
     AppPaths.overrideRoot(root.path);
   });
   tearDown(() async {
@@ -118,5 +121,58 @@ void main() {
     expect(File(p.join(target.path, 'data.txt')).readAsStringSync(), 'new',
         reason: log);
     expect(File(p.join(target.path, 'UserData', 'settings.json')).readAsStringSync(), 'mine');
+  });
+
+  test('a failed update puts the previous version back', () async {
+    final source = Directory(p.join(root.path, 'new'))..createSync();
+    final target = Directory(p.join(root.path, 'app'))..createSync();
+    for (final name in ['a.dll', 'z.dll']) {
+      File(p.join(source.path, name)).writeAsStringSync('new');
+      File(p.join(target.path, name)).writeAsStringSync('old');
+    }
+    File(p.join(Platform.environment['SystemRoot']!, 'System32', 'whoami.exe'))
+        .copySync(p.join(target.path, 'MyMeta.exe'));
+
+    final script = await WindowsInstaller().createScript(
+      sourcePath: source.path,
+      targetPath: target.path,
+      exeBaseName: 'MyMeta.exe',
+      scriptDir: root.path,
+      appPid: 999999, // not running
+    );
+    final locked = File(p.join(target.path, 'z.dll'))
+        .openSync(mode: FileMode.append)
+      ..lockSync();
+    final r = await Process.run('powershell.exe',
+        ['-ExecutionPolicy', 'Bypass', '-NonInteractive', '-NoProfile', '-File', script]);
+    locked.closeSync();
+    final log = File(p.join(root.path, 'update_mymeta.log')).readAsStringSync();
+    expect(r.exitCode, 1, reason: log);
+    expect(File(p.join(target.path, 'a.dll')).readAsStringSync(), 'old',
+        reason: log);
+    expect(File(p.join(target.path, 'z.dll')).readAsStringSync(), 'old');
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test('an update that was tried without success is reported as failed',
+      () async {
+    PackageInfo.setMockInitialValues(
+      appName: 'MyMeta',
+      packageName: 'mymeta',
+      version: '1.0.0',
+      buildNumber: '1',
+      buildSignature: '',
+    );
+    final updates = Directory(UpdateService.getUpdatesDir())
+      ..createSync(recursive: true);
+    final script = File(p.join(updates.path, 'update_mymeta.ps1'))
+      ..writeAsStringSync('');
+    File(p.join(updates.path, 'pending.json')).writeAsStringSync(
+        jsonEncode({'version': '2.0.0', 'scriptPath': script.path}));
+
+    expect((await UpdateService().checkPendingUpdateState()).pending?.version,
+        '2.0.0');
+    File(p.join(updates.path, 'update_mymeta.log')).writeAsStringSync('FATAL');
+    expect((await UpdateService().checkPendingUpdateState()).failedVersion,
+        '2.0.0');
   });
 }

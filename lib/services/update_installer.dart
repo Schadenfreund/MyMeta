@@ -2,6 +2,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import '../core/powershell.dart';
+
 /// Strategy for installing a downloaded update.
 ///
 /// MyMeta self-installs on Windows (PowerShell + robocopy, all run hidden).
@@ -99,70 +101,78 @@ class WindowsInstaller implements UpdateInstaller {
     // them never need escaping. `$ErrorActionPreference = 'Stop'` turns
     // every non-terminating error into a terminating one, so the `catch`
     // block sees real problems instead of a silent half-update.
-    // Paths may contain apostrophes ("Ivan's Tools"), so double them.
-    String quote(String s) => "'${s.replaceAll("'", "''")}'";
-    final log = quote(logPath);
-    final source = quote(sourcePath);
-    final target = quote(targetPath);
-    final exe = quote(p.join(targetPath, exeBaseName));
-
     final script = '''
 \$ErrorActionPreference = 'Stop'
+\$log = ${powerShellString(logPath)}
+\$new = ${powerShellString(sourcePath)}
+\$app = ${powerShellString(targetPath)}
+\$old = ${powerShellString(p.join(scriptDir, 'previous'))}
+\$exe = ${powerShellString(p.join(targetPath, exeBaseName))}
+\$replacing = \$false
 
 function Log(\$msg) {
     "[\$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] \$msg" |
-        Out-File -Append -Encoding utf8 -FilePath $log
+        Out-File -Append -Encoding utf8 -FilePath \$log
+}
+
+# Copies everything except UserData. /R:5 /W:1 retries for five seconds per
+# file, which covers an antivirus briefly locking the new EXE.
+function Copy-App(\$from, \$to) {
+    & robocopy \$from \$to /E /XD UserData /R:5 /W:1 /NP /NFL /NDL /NJH /NJS 2>&1 |
+        Out-File -Append -Encoding utf8 -FilePath \$log
+    \$rc = \$LASTEXITCODE
+    Log "Robocopy exit code: \$rc"
+    # 0..7 = success, 8+ = at least one file failed
+    if (\$rc -ge 8) { throw "File copy failed (robocopy exit \$rc)" }
 }
 
 try {
-    Log "=== MyMeta Update Started (PID $appPid) ==="
-    Log ('Source: ' + $source)
-    Log ('Target: ' + $target)
+    Log '=== MyMeta Update Started (PID $appPid) ==='
+    Log "Source: \$new"
+    Log "Target: \$app"
 
-    # Wait for the SPECIFIC running process to exit. Targeting by PID
-    # avoids the false-positive where a stale or duplicate same-named
-    # process would make us wait/skip indefinitely.
-    try {
-        Wait-Process -Id $appPid -Timeout 60 -ErrorAction Stop
-        Log "Process $appPid exited."
-    } catch [System.TimeoutException] {
-        Log "WARNING: Timed out after 60s waiting for PID $appPid; proceeding."
-    } catch [Microsoft.PowerShell.Commands.ProcessCommandException] {
-        Log "Process $appPid was already gone."
+    # Wait for the SPECIFIC running process. Other copies of the app, in other
+    # folders, may keep running.
+    Wait-Process -Id $appPid -Timeout 60 -ErrorAction SilentlyContinue
+    if (Get-Process -Id $appPid -ErrorAction SilentlyContinue) {
+        Log 'FATAL: MyMeta is still running, nothing was changed'
+        exit 1
     }
     Start-Sleep -Milliseconds 500
+
+    Log 'Saving the installed version...'
+    if (Test-Path -LiteralPath \$old) { Remove-Item -LiteralPath \$old -Recurse -Force }
+    Copy-App \$app \$old
 
     # robocopy skips files whose size and time match the installed ones, and
     # the switches to change that differ between Windows versions. A fresh time
     # makes sure every file is replaced, on every version.
     \$now = Get-Date
-    Get-ChildItem -LiteralPath $source -Recurse -File -Force |
+    Get-ChildItem -LiteralPath \$new -Recurse -File -Force |
         ForEach-Object { \$_.LastWriteTime = \$now }
 
-    # Copy everything except UserData/. /R:5 /W:2 retries five times with a
-    # 2-second wait, which covers the common case of an antivirus briefly
-    # locking the new EXE. /NP /NJH /NJS suppress robocopy's chatter so the
-    # log file stays readable.
-    Log "Copying files..."
-    \$output = & robocopy $source $target /E /XD UserData /R:5 /W:2 /NP /NJH /NJS 2>&1
-    \$rc = \$LASTEXITCODE
-    \$output | Out-File -Append -Encoding utf8 -FilePath $log
-    Log "Robocopy exit code: \$rc"
+    Log 'Copying files...'
+    \$replacing = \$true
+    Copy-App \$new \$app
+    \$replacing = \$false
+    Remove-Item -LiteralPath \$old -Recurse -Force -ErrorAction SilentlyContinue
 
-    # robocopy: 0..7 = success (no files copied / files copied / mismatches
-    # handled gracefully). 8+ = at least one file failed.
-    if (\$rc -ge 8) {
-        Log "ERROR: File copy failed (robocopy exit \$rc)"
-        exit 1
-    }
-
-    Log "Restarting app..."
-    Start-Sleep -Seconds 1
-    Start-Process -FilePath $exe -WorkingDirectory $target
-    Log "=== Update Complete ==="
+    Log 'Restarting app...'
+    Start-Process -FilePath \$exe -WorkingDirectory \$app
+    Log '=== Update Complete ==='
 } catch {
     Log "FATAL: \$(\$_.Exception.Message)"
     Log \$_.ScriptStackTrace
+    if (\$replacing) {
+        try {
+            Log 'Putting the previous version back...'
+            Copy-App \$old \$app
+            Log 'Previous version restored'
+        } catch {
+            Log "FATAL: Restore incomplete, the previous version is in \$old"
+        }
+    }
+    try { Start-Process -FilePath \$exe -WorkingDirectory \$app } catch { Log 'Could not start the app' }
     exit 1
 }
 ''';

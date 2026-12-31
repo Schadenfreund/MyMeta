@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import '../constants/app_constants.dart';
 import '../core/app_paths.dart';
+import '../core/powershell.dart';
 import '../core/tool_runner.dart';
 import 'tool_resolver.dart';
 
@@ -202,7 +203,6 @@ class ToolDownloaderService {
   /// Not with Expand-Archive: when MyMeta is started from PowerShell 7, Windows
   /// PowerShell inherits its module path, loads the wrong version and fails.
   static Future<void> _extractZip(String zipPath, String targetDir) async {
-    String quote(String s) => "'${s.replaceAll("'", "''")}'";
     final result = await ToolRunner.run(
         'powershell',
         [
@@ -213,7 +213,7 @@ class ToolDownloaderService {
               '[void][Reflection.Assembly]::LoadWithPartialName('
               '"System.IO.Compression.FileSystem"); '
               '[IO.Compression.ZipFile]::ExtractToDirectory('
-              '${quote(zipPath)}, ${quote(targetDir)})',
+              '${powerShellString(zipPath)}, ${powerShellString(targetDir)})',
         ],
         timeout: _extractTimeout);
     if (!result.ok) {

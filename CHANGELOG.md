@@ -2,6 +2,12 @@
 
 What's new in each version of MyMeta.
 
+## [Unreleased]
+
+- If an update fails, the previous version is put back and started again.
+- A failed update is reported instead of being offered as "ready to install".
+- Installing tools works in folders with a typographic apostrophe in their name.
+
 ## [1.2.1] - 2026-12-30
 
 - New update message: see what's new at a glance.

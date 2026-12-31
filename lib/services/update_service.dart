@@ -69,7 +69,8 @@ class UpdateCheckResult {
 ///   3. [launchUpdateScript] — starts the script as a detached process; the
 ///       caller is responsible for calling `exit(0)` afterwards
 ///   4. The script waits for the running PID to exit, copies new files in
-///       place (preserving `UserData/`), and relaunches
+///       place (preserving `UserData/`), and relaunches. If copying fails it
+///       puts the previous version back
 ///   5. On next launch, [checkPendingUpdate] reconciles state:
 ///       - version matches      → success, clean up
 ///       - version still old    → install failed; surface log via
@@ -172,9 +173,10 @@ class UpdateService {
         return PendingUpdateState.succeeded(version);
       }
 
-      if (!File(scriptPath).existsSync()) {
-        debugPrint('⚠️ Pending update script missing — install likely failed');
-        // Keep the log if it's there; surface as failure.
+      // The log is written by the install script, so it only exists when an
+      // install was attempted. Still running the old version means it failed.
+      if (_installLogPath != null || !File(scriptPath).existsSync()) {
+        debugPrint('⚠️ Update to v$version did not complete');
         return PendingUpdateState.failed(version);
       }
 
