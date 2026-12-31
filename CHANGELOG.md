@@ -4,9 +4,37 @@ What's new in each version of MyMeta.
 
 ## [1.2.2] - 2026-12-31
 
-- If an update fails, MyMeta puts the previous version back and starts it again.
-- A failed update is reported instead of being shown as ready to install.
-- Installing tools works in folders with a curly apostrophe (’) in their name.
+Coming from 1.1.9? This is everything new since then.
+
+### Searching
+
+- **Searching many files at once is reliable.** It keeps running when you switch tabs, and files without a match say so.
+- **Remakes are told apart by year:** "Dune (1984)" no longer matches the 2021 film.
+- Searching is faster, and a lost connection is reported as a failed search.
+
+### Covers
+
+- **Old covers no longer stick after a search.** A new match always replaces the old cover.
+- **The poster you choose is the one you get,** not an earlier one for the same title.
+- Existing covers keep their quality when you apply without a new one.
+
+### Movies and series
+
+- **Switch between Movie and Series** when searching. Every file shows which one it is.
+- **Better detection from file names,** such as "Show - 05", "S01 E02" and "Season 01" folders.
+- File names no longer contain "{None}" or empty brackets.
+
+### Updates
+
+- **A failed update puts the previous version back,** starts it again and is reported. *(new in 1.2.2)*
+- **See what's new at a glance** before you update.
+- Downloads are checked before they are installed.
+
+### Tools
+
+- **A failed tool download never removes the version you have.**
+- Installing tools works in more folders, including those with a curly apostrophe (’) in their name. *(new in 1.2.2)*
+- API keys no longer appear in the log.
 
 ## [1.2.1] - 2026-12-30
 
